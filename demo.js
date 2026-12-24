@@ -20,9 +20,9 @@ const examples = {
   }
 };
 
-export function createDemo() {
+export function createDemo(moderator = false) {
   const initial = {
-    posts: examples, reactions: {}, account: false,
+    posts: structuredClone(examples), reactions: {},
     threads: {'example-1': {
       'reply-1': {author:'Корица', body:'У меня тоже так было. Иногда просто хочется узнать, как человек там.', parentId:'', status:'public', createdAt:now - 20 * 60000},
       'reply-2': {author:'Полночь', body:'Да. Повседневные мелочи почему-то вспоминаются чаще всего.', parentId:'reply-1', status:'public', createdAt:now - 11 * 60000}
@@ -32,44 +32,32 @@ export function createDemo() {
   try { state = JSON.parse(localStorage.getItem(key)) || initial; }
   catch { state = initial; }
   const persist = () => localStorage.setItem(key, JSON.stringify(state));
-  const rows = entries => Object.entries(entries).map(([id, value]) => ({id, ...value}));
+  const rows = entries => Object.entries(entries).map(([id, value]) => row(id,value));
+  const row = (id,value) => ({id,...value,example:Object.hasOwn(examples,id)});
   const page = (items, cursor, size) => {
     const offset = cursor || 0;
     return {items:items.slice(offset, offset + size), next:items.length > offset + size ? offset + size : null};
   };
-  const mark = id => state.reactions[id] ?? {vote:0, saved:false};
+  const mark = id => state.reactions[id] ?? {vote:0};
   return {
-    demo:true, account:() => state.account ? {email:'Демо-аккаунт'} : null,
-    async isModerator() { return state.account; },
-    async login() { state.account = true; persist(); },
-    async google() { state.account = true; persist(); },
-    async logout() { state.account = false; persist(); },
-    async reset() { throw new Error('В демо письма не отправляются.'); },
+    demo:true,
+    async isModerator() { return moderator; },
+    legacyBookmarks:() => Object.keys(state.reactions).filter(id => state.reactions[id]?.saved),
     async feed(category, cursor) {
       return page(rows(state.posts).filter(post => post.status === 'public' && (!category || post.tags.includes(category)))
         .sort((a,b) => b.publishedAt - a.publishedAt), cursor, pageSize);
     },
-    async post(id) { return state.posts[id]?.status === 'public' ? {id,...state.posts[id]} : null; },
+    async post(id) { return state.posts[id]?.status === 'public' ? row(id,state.posts[id]) : null; },
     async reactions(ids) { return new Map(ids.map(id => [id, mark(id)])); },
     async react(id, action) {
       const post = state.posts[id];
       if (post?.status !== 'public') throw new Error('Признание недоступно.');
       const before = mark(id);
-      const after = {...before};
-      if (action === 'save') {
-        if (!state.account) throw new Error('Войдите, чтобы сохранить признание.');
-        after.saved = !before.saved;
-      } else {
-        after.vote = before.vote === action ? 0 : action;
-      }
-      post.saves += Number(after.saved) - Number(before.saved);
+      const after = {...before,vote:before.vote === action ? 0 : action};
       post.score += after.vote - before.vote;
       state.reactions[id] = after;
       persist();
-      return {reaction:after, score:post.score, saves:post.saves};
-    },
-    async saved(cursor) {
-      return page(rows(state.posts).filter(post => post.status === 'public' && mark(post.id).saved), cursor, pageSize);
+      return {reaction:after, score:post.score};
     },
     async submitPost(data) {
       const id = crypto.randomUUID();
@@ -95,12 +83,14 @@ export function createDemo() {
       return {id,status};
     },
     async pending() {
+      if (!moderator) throw new Error('Доступно только в режиме модерации.');
       const posts = rows(state.posts).filter(item => item.status === 'pending');
       const comments = Object.entries(state.threads).flatMap(([postId, entries]) =>
         rows(entries).filter(item => item.status === 'pending').map(item => ({...item,postId})));
       return [...posts,...comments].sort((a,b) => a.createdAt - b.createdAt);
     },
     async moderate(item, status) {
+      if (!moderator) throw new Error('Доступно только в режиме модерации.');
       const target = item.postId ? state.threads[item.postId]?.[item.id] : state.posts[item.id];
       if (!target || target.status !== 'pending') throw new Error('Материал уже обработан.');
       if (item.postId && status === 'public') {
@@ -112,6 +102,10 @@ export function createDemo() {
       target.publishedAt = Date.now();
       persist();
     },
-    async hide(id) { state.posts[id].status = 'hidden'; persist(); }
+    async hide(id) {
+      if (!moderator) throw new Error('Доступно только в режиме модерации.');
+      state.posts[id].status = 'hidden';
+      persist();
+    }
   };
 }

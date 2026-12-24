@@ -1,8 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
-  getAuth, GoogleAuthProvider, signInAnonymously, signInWithPopup, linkWithPopup,
-  createUserWithEmailAndPassword, signInWithEmailAndPassword, linkWithCredential,
-  EmailAuthProvider, sendPasswordResetEmail, signOut, signInWithCredential, connectAuthEmulator
+  getAuth, signInAnonymously, signInWithEmailAndPassword, signOut, connectAuthEmulator
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
   getFirestore, collection, collectionGroup, doc, getDoc, getDocs, setDoc, runTransaction,
@@ -51,33 +49,12 @@ export async function createFirebase(config, emulator = false) {
   }
 
   return {
-    demo:false, account,
+    demo:false,
     async isModerator() {
       return !!account() && (await getDoc(moderator(account().uid))).exists();
     },
-    async login(email,password,register) {
-      if (!register) return signInWithEmailAndPassword(auth,email,password);
-      if (auth.currentUser?.isAnonymous) {
-        return linkWithCredential(auth.currentUser,EmailAuthProvider.credential(email,password));
-      }
-      return createUserWithEmailAndPassword(auth,email,password);
-    },
-    async google() {
-      const provider = new GoogleAuthProvider();
-      if (auth.currentUser?.isAnonymous) {
-        try { return await linkWithPopup(auth.currentUser,provider); }
-        catch (error) {
-          if (error.code === 'auth/credential-already-in-use') {
-            const credential = GoogleAuthProvider.credentialFromError(error);
-            if (credential) return signInWithCredential(auth,credential);
-          }
-          throw error;
-        }
-      }
-      return signInWithPopup(auth,provider);
-    },
+    loginModerator:(email,password) => signInWithEmailAndPassword(auth,email,password),
     logout:() => signOut(auth),
-    reset:email => sendPasswordResetEmail(auth,email),
     async feed(category,cursor) {
       const filters = [where('status','==','public')];
       if (category) filters.push(where('tags','array-contains',category));
@@ -94,7 +71,6 @@ export async function createFirebase(config, emulator = false) {
       })));
     },
     async react(id,action) {
-      if (action === 'save' && !account()) throw new Error('Войдите, чтобы сохранить признание.');
       const user = await writer();
       return runTransaction(db,async transaction => {
         const reference = reactionRef(user.uid,id);
@@ -102,28 +78,12 @@ export async function createFirebase(config, emulator = false) {
         const reaction = await transaction.get(reference);
         if (!post.exists() || post.data().status !== 'public') throw new Error('Признание недоступно.');
         const before = reaction.data() ?? emptyReaction;
-        const after = {...before};
-        if (action === 'save') after.saved = !before.saved;
-        else after.vote = before.vote === action ? 0 : action;
+        const after = {...before,vote:before.vote === action ? 0 : action};
         const score = post.data().score + after.vote - before.vote;
-        const saves = post.data().saves + Number(after.saved) - Number(before.saved);
         transaction.set(reference,after);
-        transaction.update(postRef(id),{score,saves});
-        return {reaction:after,score,saves};
+        transaction.update(postRef(id),{score});
+        return {reaction:after,score};
       });
-    },
-    async saved(cursor) {
-      const uid = account()?.uid;
-      if (!uid) throw new Error('Войдите, чтобы открыть закладки.');
-      const {docs,next} = await page(reactionList(uid),[where('saved','==',true)],orderBy('__name__'),cursor,pageSize);
-      const items = await Promise.all(docs.map(async entry => {
-        try { return await loadPost(entry.id); }
-        catch (error) {
-          if (error.code === 'permission-denied') return null;
-          throw error;
-        }
-      }));
-      return {items:items.filter(Boolean),next};
     },
     async submitPost(data) {
       await writer();

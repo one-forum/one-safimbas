@@ -57,7 +57,7 @@ service cloud.firestore {
     function validReaction(after, before) {
       return after.keys().hasOnly(['vote','saved']) &&
         after.vote in [-1,0,1] && after.saved is bool &&
-        (after.saved == before.saved || member());
+        after.saved == before.saved;
     }
 
     function matchingTotals(beforePost, afterPost, beforeReaction, afterReaction) {
@@ -163,7 +163,6 @@ service cloud.firestore {
 
     match /users/{uid}/reactions/{postId} {
       allow get: if signedIn() && request.auth.uid == uid;
-      allow list: if member() && request.auth.uid == uid && request.query.limit <= 30;
       allow create,update: if signedIn() && request.auth.uid == uid &&
         validReaction(request.resource.data,priorReaction(reactionPath(uid,postId))) &&
         matchingTotals(get(postPath(postId)).data,getAfter(postPath(postId)).data,

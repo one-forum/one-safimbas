@@ -1,6 +1,6 @@
-import { categories } from './model.js';
+import { categories, pageSize } from './model.js';
 import { firebaseConfig } from './firebase-config.js';
-import { createDemo } from './demo.js';
+import { createDemo } from './demo.js?v=3';
 
 const $ = selector => document.querySelector(selector);
 const dialog = $('#dialog');
@@ -16,22 +16,19 @@ let cursor = null;
 let feedRequest = 0;
 let dialogRequest = 0;
 let isModerator = false;
-let pendingSave = null;
+let bookmarkKey;
+let bookmarks = [];
 let toastTimer;
 let reactions = new Map();
 let activeThread = null;
 let threadBackHash = '';
 const inFlight = new Set();
-const emptyReaction = {vote:0,saved:false};
+const emptyReaction = {vote:0};
 const errors = {
-  'auth/popup-closed-by-user':'Окно входа было закрыто.',
-  'auth/popup-blocked':'Браузер заблокировал окно входа. Разрешите всплывающие окна.',
   'auth/unauthorized-domain':'Этот домен пока не добавлен в Firebase Authentication.',
   'auth/operation-not-allowed':'Этот способ входа пока не включён в Firebase.',
   'auth/invalid-credential':'Проверьте почту и пароль.',
   'auth/invalid-email':'Введите корректный адрес почты.',
-  'auth/email-already-in-use':'На эту почту уже есть аккаунт. Выберите «Войти».',
-  'auth/weak-password':'Пароль должен содержать минимум 6 символов.',
   'auth/too-many-requests':'Слишком много попыток. Попробуйте позже.',
   'permission-denied':'Действие недоступно. Проверьте права и настройки форума.',
   'unavailable':'Сервис временно недоступен. Попробуйте ещё раз.',
@@ -94,6 +91,7 @@ function authorMeta(item,withTags = false) {
   const avatar = node('span',Array.from(item.author)[0]?.toUpperCase(),'avatar');
   avatar.setAttribute('aria-hidden','true');
   meta.append(avatar,node('strong',item.author),node('span','·'),node('time',displayTime(item.publishedAt || item.createdAt)));
+  if (item.example) meta.append(node('span','Демо-пример','tag'));
   if (withTags) {
     const tags = node('div',undefined,'tags');
     for (const id of item.tags) tags.append(node('span',categories[id]?.[0] ?? id,'tag'));
@@ -119,9 +117,10 @@ function actions(post,inThread) {
     comments.setAttribute('aria-label','Комментарии: ' + post.comments);
     bar.append(comments);
   }
-  const save = button((reaction.saved ? '▣ ' : '▢ ') + post.saves,() => changeReaction(post,'save'));
-  save.setAttribute('aria-label',(reaction.saved ? 'Убрать из закладок' : 'Сохранить') + '. Сохранили: ' + post.saves);
-  save.setAttribute('aria-pressed',String(reaction.saved));
+  const saved = bookmarks.includes(post.id);
+  const save = button(saved ? '▣ В закладках' : '▢ Сохранить',() => toggleBookmark(post));
+  save.setAttribute('aria-label',saved ? 'Убрать из закладок' : 'Сохранить в закладки');
+  save.setAttribute('aria-pressed',String(saved));
   const share = button('↗',async () => {
     const link = new URL(location.href);
     link.hash = 'post=' + encodeURIComponent(post.id);
@@ -159,19 +158,51 @@ function patchActions(post,patch) {
 
 async function changeReaction(post,action) {
   if (!store || inFlight.has(post.id)) return;
-  if (action === 'save' && !store.account()) {
-    pendingSave = post.id;
-    openAuth();
-    return;
-  }
   inFlight.add(post.id);
   try {
-    const {reaction,score,saves} = await store.react(post.id,action);
+    const {reaction,score} = await store.react(post.id,action);
     reactions.set(post.id,reaction);
-    patchActions(post,{score,saves});
-    if (view === 'saved' && action === 'save' && !reaction.saved) await showFeed('saved');
+    patchActions(post,{score});
   } catch (error) { toast(message(error)); }
   finally { inFlight.delete(post.id); }
+}
+
+function loadBookmarks() {
+  try {
+    const raw = localStorage.getItem(bookmarkKey);
+    const ids = raw === null && store.demo ? store.legacyBookmarks() : JSON.parse(raw);
+    return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === 'string'))] : [];
+  } catch {
+    return [];
+  }
+}
+
+async function toggleBookmark(post) {
+  const saved = bookmarks.includes(post.id);
+  const next = saved ? bookmarks.filter(id => id !== post.id) : [post.id,...bookmarks];
+  try {
+    localStorage.setItem(bookmarkKey,JSON.stringify(next));
+  } catch {
+    toast('Браузер не разрешил сохранить закладку.');
+    return;
+  }
+  bookmarks = next;
+  patchActions(post,{});
+  if (view === 'saved') await loadFeed();
+  toast(saved ? 'Закладка удалена.' : 'Сохранено в этом браузере.');
+}
+
+async function bookmarkPage(offset = 0) {
+  const ids = bookmarks.slice(offset,offset + pageSize);
+  const items = await Promise.all(ids.map(async id => {
+    try { return await store.post(id); }
+    catch (error) {
+      if (error.code === 'permission-denied') return null;
+      throw error;
+    }
+  }));
+  const nextOffset = offset + ids.length;
+  return {items:items.filter(Boolean),next:nextOffset < bookmarks.length ? nextOffset : null};
 }
 
 async function syncReactions(items) {
@@ -191,12 +222,12 @@ async function loadFeed(append = false) {
   }
   setStatus('Загружаем записи…');
   try {
-    const page = view === 'saved' ? await store.saved(cursor) : await store.feed(category,cursor);
+    const page = view === 'saved' ? await bookmarkPage(cursor ?? 0) : await store.feed(category,cursor);
     if (request !== feedRequest) return;
     await syncReactions(page.items);
     if (request !== feedRequest) return;
     cursor = page.next;
-    setStatus('');
+    setStatus(view === 'saved' ? 'Закладки хранятся в этом браузере.' : '');
     posts.append(...page.items.map(post => card(post)));
     if (!posts.querySelector('.post') && !cursor) posts.replaceChildren(node('p',view === 'saved' ? 'Пока нет сохранённых признаний.' : 'Здесь пока нет признаний. Можете написать первое.','empty'));
     more.hidden = !cursor;
@@ -291,81 +322,32 @@ function openCompose() {
 }
 
 async function updateAccount() {
-  $('#account').textContent = store.account() ? 'Аккаунт' : 'Войти';
   try { isModerator = await store.isModerator(); }
   catch { isModerator = false; }
-  $('#mod-nav').hidden = !isModerator;
+  $('#mod-nav').hidden = !isModerator && !flags.has('moderator');
 }
 
-async function finishAuth() {
-  const bookmark = pendingSave;
-  pendingSave = null;
-  dialog.close();
-  await updateAccount();
-  if (bookmark) {
-    const post = await store.post(bookmark);
-    if (post) {
-      const existing = (await store.reactions([bookmark])).get(bookmark);
-      if (!existing?.saved) {
-        const {reaction} = await store.react(bookmark,'save');
-        reactions.set(bookmark,reaction);
-      }
-      toast('Признание в закладках.');
-    }
-  }
-  await showFeed(view,category);
-}
-
-function openAuth() {
-  openDialog(store.account() ? 'Аккаунт' : 'Вход на форум');
-  if (store.account()) {
-    dialogBody.append(node('p',store.account().email || 'Вход выполнен','post-text'),
-      button('Выйти',event => guarded(event.currentTarget,async () => {
-        await store.logout();
-        dialog.close();
-        await updateAccount();
-        await showFeed('latest');
-      }),'outline'));
-    return;
-  }
-  if (store.demo) {
-    dialogBody.append(node('p','Режим просмотра. Демонстрационный вход откроет закладки и очередь модерации.','post-text'),
-      button('Войти в демо',event => guarded(event.currentTarget,async () => {
-        await store.google();
-        await finishAuth();
-      }),'primary'));
-    return;
-  }
+function openModeratorLogin() {
+  openDialog('Вход модератора');
   dialogBody.innerHTML = `
     <form>
       <label>Электронная почта<input type="email" name="email" required autocomplete="email"></label>
       <label>Пароль<input type="password" name="password" required minlength="6" autocomplete="current-password"></label>
       <p class="error" role="alert"></p>
-      <div class="form-actions">
-        <button class="primary" type="submit" value="login">Войти</button>
-        <button class="outline" type="submit" value="register">Регистрация</button>
-        <button class="outline" type="button" id="google">Через Google</button>
-        <button class="outline" type="button" id="reset">Сбросить пароль</button>
-      </div>
+      <div class="form-actions"><button class="primary" type="submit">Войти</button></div>
     </form>`;
   const form = dialogBody.querySelector('form');
   const errorBox = form.querySelector('.error');
   form.addEventListener('submit',event => {
     event.preventDefault();
     guarded(event.submitter,async () => {
-      await store.login(form.elements.email.value.trim(),form.elements.password.value,event.submitter?.value === 'register');
-      await finishAuth();
-    },errorBox);
-  });
-  $('#google').addEventListener('click',event => guarded(event.currentTarget,async () => {
-    await store.google();
-    await finishAuth();
-  },errorBox));
-  $('#reset').addEventListener('click',event => {
-    if (!form.elements.email.reportValidity()) return;
-    guarded(event.currentTarget,async () => {
-      await store.reset(form.elements.email.value.trim());
-      toast('Если эта почта зарегистрирована, на неё придёт ссылка.');
+      await store.loginModerator(form.elements.email.value.trim(),form.elements.password.value);
+      await updateAccount();
+      if (!isModerator) {
+        await store.logout();
+        throw new Error('Для этого аккаунта не выданы права модератора.');
+      }
+      await openModeration();
     },errorBox);
   });
 }
@@ -444,6 +426,7 @@ async function openThread(id) {
     const form = node('form',undefined,'comment-form');
     form.innerHTML = `<div class="reply-target"></div>
       <label>Псевдоним<input name="author" minlength="2" maxlength="40" autocomplete="off" required></label>
+      <p class="form-note">От 2 до 20 символов.</p>
       <label>Комментарий<textarea name="story" required maxlength="1600" rows="2"></textarea></label>
       <p class="error" role="alert"></p>
       <div class="form-actions"><button class="primary" type="submit">Отправить</button></div>`;
@@ -484,6 +467,14 @@ async function openModeration() {
     const items = await store.pending();
     if (request !== dialogRequest || !dialog.open) return;
     dialogBody.replaceChildren();
+    if (!store.demo) {
+      dialogBody.append(button('Выйти из модерации',event => guarded(event.currentTarget,async () => {
+        await store.logout();
+        await updateAccount();
+        dialog.close();
+        await loadFeed();
+      }),'outline'));
+    }
     if (!items.length) dialogBody.append(node('p','Очередь пуста.','empty'));
     for (const item of items) {
       const review = node('article',undefined,'review');
@@ -518,11 +509,15 @@ async function readHash() {
 dialog.addEventListener('close',() => {
   dialogRequest++;
   activeThread = null;
-  pendingSave = null;
   if (location.hash.startsWith('#post=')) history.replaceState(null,'',threadBackHash || location.pathname + location.search);
 });
 dialog.querySelector('[data-close]').addEventListener('click',() => dialog.close());
 window.addEventListener('hashchange',readHash);
+window.addEventListener('storage',event => {
+  if (event.key !== bookmarkKey && event.key !== null) return;
+  bookmarks = loadBookmarks();
+  if (store) loadFeed();
+});
 $('#refresh').addEventListener('click',() => loadFeed());
 $('#more').addEventListener('click',() => loadFeed(true));
 document.addEventListener('click',event => {
@@ -531,12 +526,11 @@ document.addEventListener('click',event => {
   if (command === 'latest') { showFeed('latest','',true); return; }
   if (!store) { toast('Форум ещё не подключён к Firebase.'); return; }
   if (command === 'compose') openCompose();
-  if (command === 'account') openAuth();
-  if (command === 'moderation' && isModerator) openModeration();
-  if (command === 'saved') {
-    if (store.account()) showFeed('saved','',true);
-    else openAuth();
+  if (command === 'moderation') {
+    if (isModerator) openModeration();
+    else if (!store.demo && flags.has('moderator')) openModeratorLogin();
   }
+  if (command === 'saved') showFeed('saved','',true);
 });
 
 async function start() {
@@ -544,13 +538,17 @@ async function start() {
   try {
     const emulator = local && flags.has('emulator');
     if (flags.has('demo') || (!firebaseConfig && !emulator)) {
-      store = createDemo();
+      store = createDemo(flags.has('moderator'));
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
-      const {createFirebase} = await import('./firebase-store.js');
+      const {createFirebase} = await import('./firebase-store.js?v=3');
       store = await createFirebase(emulator ? {projectId:'demo-one-safimbas',apiKey:'demo-api-key',appId:'demo-app'} : firebaseConfig,emulator);
     }
-    if (store) await updateAccount();
+    if (store) {
+      bookmarkKey = 'one-safimbas-bookmarks:' + (store.demo ? 'demo' : firebaseConfig?.projectId ?? 'emulator');
+      bookmarks = loadBookmarks();
+      await updateAccount();
+    }
     await loadFeed();
     await readHash();
   } catch (error) {
