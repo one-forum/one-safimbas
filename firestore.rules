@@ -5,12 +5,14 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function member() {
-      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    function verifiedGoogle() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider == 'google.com' &&
+        request.auth.token.email_verified == true;
     }
 
     function moderator() {
-      return member() && exists(/databases/$(database)/documents/moderators/$(request.auth.uid));
+      return verifiedGoogle() && request.auth.token.email.lower() ==
+        get(/databases/$(database)/documents/forumAccess/owner).data.email;
     }
 
     function bounded(value, min, max) {
@@ -65,6 +67,22 @@ service cloud.firestore {
 
     function commentPath(postId, commentId) {
       return /databases/$(database)/documents/posts/$(postId)/thread/$(commentId);
+    }
+
+    function commentVotePath(uid, postId, commentId) {
+      return /databases/$(database)/documents/users/$(uid)/commentVotes/$(postId)/items/$(commentId);
+    }
+
+    function validCommentVote(next) {
+      return next.keys().hasOnly(['vote']) && next.vote in [-1,0,1];
+    }
+
+    function commentVoteMatches(postId, before, after, votePath) {
+      let oldVote = exists(votePath) ? get(votePath).data.vote : 0;
+      let nextVote = getAfter(votePath).data;
+      return before.status == 'public' && get(postPath(postId)).data.status == 'public' &&
+        after.diff(before).affectedKeys().hasOnly(['score']) && validCommentVote(nextVote) &&
+        after.score == before.get('score',0) + nextVote.vote - oldVote;
     }
 
     function reactionPath(uid, id) {
@@ -160,8 +178,8 @@ service cloud.firestore {
         getAfter(postPath(request.resource.data.postId)).data.number == request.resource.data.number;
     }
 
-    match /moderators/{uid} {
-      allow get: if member() && request.auth.uid == uid;
+    match /forumAccess/owner {
+      allow get: if verifiedGoogle() && request.auth.token.email.lower() == resource.data.email;
     }
 
     match /posts/{postId} {
@@ -183,8 +201,9 @@ service cloud.firestore {
         }
 
         function validComment(next) {
-          return next.keys().hasOnly(['author','body','parentId','status','createdAt']) &&
+          return next.keys().hasOnly(['author','body','parentId','status','createdAt','score']) &&
             bounded(next.author,2,20) && bounded(next.body,1,1600) &&
+            next.score == 0 &&
             next.parentId is string &&
             (next.parentId == '' ||
               (next.parentId.matches('[A-Za-z0-9]{20}') &&
@@ -203,6 +222,8 @@ service cloud.firestore {
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
           (request.resource.data.status == 'rejected' ||
             (request.resource.data.status == 'public' && publicPost() && commentCountMatched(postId,commentId)));
+        allow update: if signedIn() && commentVoteMatches(postId,resource.data,request.resource.data,
+          commentVotePath(request.auth.uid,postId,commentId));
       }
     }
 
@@ -217,6 +238,13 @@ service cloud.firestore {
         validReaction(request.resource.data,priorReaction(reactionPath(uid,postId))) &&
         matchingTotals(get(postPath(postId)).data,getAfter(postPath(postId)).data,
           priorReaction(reactionPath(uid,postId)),request.resource.data);
+    }
+
+    match /users/{uid}/commentVotes/{postId}/items/{commentId} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow create,update: if signedIn() && request.auth.uid == uid &&
+        commentVoteMatches(postId,get(commentPath(postId,commentId)).data,
+          getAfter(commentPath(postId,commentId)).data,commentVotePath(uid,postId,commentId));
     }
   }
 }

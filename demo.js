@@ -1,4 +1,4 @@
-import { pageSize, commentPageSize, reviewStatus } from './model.js';
+import { pageSize, commentPageSize, reviewStatus } from './model.js?v=5';
 
 const key = 'one-safimbas-preview-v1';
 const now = Date.now();
@@ -22,7 +22,7 @@ const examples = {
 
 export function createDemo(moderator = false) {
   const initial = {
-    posts: structuredClone(examples), reactions: {},
+    posts: structuredClone(examples), reactions: {}, commentVotes: {},
     threads: {'example-1': {
       'reply-1': {author:'Корица', body:'У меня тоже так было. Иногда просто хочется узнать, как человек там.', parentId:'', status:'public', createdAt:now - 20 * 60000},
       'reply-2': {author:'Полночь', body:'Да. Повседневные мелочи почему-то вспоминаются чаще всего.', parentId:'reply-1', status:'public', createdAt:now - 11 * 60000}
@@ -33,6 +33,7 @@ export function createDemo(moderator = false) {
     try { state = JSON.parse(localStorage.getItem(key)) || structuredClone(initial); }
     catch { state = structuredClone(initial); }
     const records = Object.values(state.posts);
+    state.commentVotes ??= {};
     state.lastNumber = records.reduce((last, post) => Math.max(last, post.number || 0), state.lastNumber || 0);
     const legacy = records.filter(post => ['public','hidden'].includes(post.status) && !post.number)
       .sort((a,b) => a.publishedAt - b.publishedAt);
@@ -96,10 +97,23 @@ export function createDemo(moderator = false) {
     }),
     async comments(id, cursor) {
       refresh();
-      const posts = rows(state.threads[id] || {}).filter(item => item.status === 'public');
+      const posts = rows(state.threads[id] || {}).filter(item => item.status === 'public')
+        .map(item => ({...item,score:item.score ?? 0,vote:state.commentVotes[id]?.[item.id] ?? 0}));
       posts.sort((a,b) => a.createdAt - b.createdAt);
       return page(posts, cursor, commentPageSize);
     },
+    reactComment:(postId,commentId,direction) => write(() => {
+      const comment = state.threads[postId]?.[commentId];
+      if (state.posts[postId]?.status !== 'public' || comment?.status !== 'public') {
+        throw new Error('Комментарий недоступен.');
+      }
+      const votes = state.commentVotes[postId] ??= {};
+      const previous = votes[commentId] ?? 0;
+      const vote = previous === direction ? 0 : direction;
+      comment.score = (comment.score ?? 0) + vote - previous;
+      votes[commentId] = vote;
+      return {vote,score:comment.score};
+    }),
     submitComment:(postId, data) => write(() => {
       const post = state.posts[postId];
       if (post?.status !== 'public') throw new Error('Обсуждение недоступно.');
@@ -147,6 +161,7 @@ export function createDemo(moderator = false) {
       state.posts[id] = {number:post.number,status:'deleted'};
       delete state.threads[id];
       delete state.reactions[id];
+      delete state.commentVotes[id];
     })
   };
 }

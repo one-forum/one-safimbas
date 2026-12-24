@@ -1,6 +1,6 @@
-import { categories, pageSize } from './model.js';
+import { categories, pageSize } from './model.js?v=5';
 import { firebaseConfig } from './firebase-config.js';
-import { createDemo } from './demo.js?v=4';
+import { createDemo } from './demo.js?v=5';
 
 const $ = selector => document.querySelector(selector);
 const dialog = $('#dialog');
@@ -26,6 +26,8 @@ let threadBackHash = '';
 const inFlight = new Set();
 const emptyReaction = {vote:0};
 const errors = {
+  'auth/popup-closed-by-user':'Окно Google было закрыто.',
+  'auth/popup-blocked':'Разрешите всплывающее окно для входа через Google.',
   'auth/unauthorized-domain':'Этот домен пока не добавлен в Firebase Authentication.',
   'auth/operation-not-allowed':'Этот способ входа пока не включён в Firebase.',
   'auth/invalid-credential':'Проверьте почту и пароль.',
@@ -80,8 +82,8 @@ function displayTime(value) {
 function categoryButtons() {
   const list = $('#categories');
   list.replaceChildren();
-  for (const [id,label,icon] of [['','Все записи',''],...Object.entries(categories).map(([id,[label,icon]]) => [id,label,icon])]) {
-    const chip = button([icon,label].filter(Boolean).join(' '),() => showFeed('latest',id,true),'category');
+  for (const [id,label] of [['','Все записи'],...Object.entries(categories)]) {
+    const chip = button(label,() => showFeed('latest',id,true),'category');
     chip.setAttribute('aria-pressed',String(view === 'latest' && id === category));
     list.append(chip);
   }
@@ -95,7 +97,7 @@ function authorMeta(item,withTags = false) {
   if (item.example) meta.append(node('span','Демо-пример','tag'));
   if (withTags) {
     const tags = node('div',undefined,'tags');
-    for (const id of item.tags) tags.append(node('span',categories[id]?.[0] ?? id,'tag'));
+    for (const id of item.tags) tags.append(node('span',categories[id] ?? id,'tag'));
     meta.append(tags);
   }
   return meta;
@@ -259,7 +261,7 @@ async function loadFeed(append = false) {
 function showFeed(nextView,nextCategory = '',scroll = false) {
   view = nextView;
   category = nextCategory;
-  $('#feed-title').textContent = view === 'saved' ? 'Закладки' : categories[category]?.[0] ?? 'Новейшие';
+  $('#feed-title').textContent = view === 'saved' ? 'Закладки' : categories[category] ?? 'Новейшие';
   categoryButtons();
   if (scroll) {
     $('#feed').scrollIntoView();
@@ -271,6 +273,7 @@ function showFeed(nextView,nextCategory = '',scroll = false) {
 function openDialog(title) {
   dialogRequest++;
   activeThread = null;
+  dialog.classList.remove('discussion');
   $('#dialog-title').textContent = title;
   dialogBody.replaceChildren();
   if (!dialog.open) dialog.showModal();
@@ -308,7 +311,7 @@ function openCompose() {
       <div class="form-actions"><button class="primary" type="submit">Опубликовать</button></div>
     </form>`;
   const form = dialogBody.querySelector('form');
-  for (const [id,[label]] of Object.entries(categories)) {
+  for (const [id,label] of Object.entries(categories)) {
     const option = node('label',undefined,'category');
     const checkbox = node('input');
     checkbox.type = 'checkbox';
@@ -346,28 +349,20 @@ async function updateAccount() {
 }
 
 function openModeratorLogin() {
-  openDialog('Вход модератора');
-  dialogBody.innerHTML = `
-    <form>
-      <label>Электронная почта<input type="email" name="email" required autocomplete="email"></label>
-      <label>Пароль<input type="password" name="password" required minlength="6" autocomplete="current-password"></label>
-      <p class="error" role="alert"></p>
-      <div class="form-actions"><button class="primary" type="submit">Войти</button></div>
-    </form>`;
-  const form = dialogBody.querySelector('form');
-  const errorBox = form.querySelector('.error');
-  form.addEventListener('submit',event => {
-    event.preventDefault();
-    guarded(event.submitter,async () => {
-      await store.loginModerator(form.elements.email.value.trim(),form.elements.password.value);
+  openDialog('Вход владельца');
+  const errorBox = node('p',undefined,'error');
+  errorBox.setAttribute('role','alert');
+  dialogBody.append(node('p','Очередь и удаление записей доступны владельцу форума.','post-text'),
+    button('Войти через Google',event => guarded(event.currentTarget,async () => {
+      await store.loginModerator();
       await updateAccount();
       if (!isModerator) {
         await store.logout();
-        throw new Error('Для этого аккаунта не выданы права модератора.');
+        throw new Error('Этот Google-аккаунт не имеет доступа к модерации.');
       }
+      await loadFeed();
       await openModeration();
-    },errorBox);
-  });
+    },errorBox),'primary'),errorBox);
 }
 
 function postHash(post) {
@@ -399,15 +394,40 @@ function renderComments(thread) {
     const {item,depth,parent} = stack.pop();
     const comment = node('article',undefined,'comment');
     if (depth) comment.dataset.depth = depth;
-    comment.style.setProperty('--indent',Math.min(depth,4) * 16 + 'px');
+    comment.style.setProperty('--depth',Math.min(depth,3));
     comment.append(authorMeta(item));
     if (parent) comment.append(node('p','Ответ для ' + parent,'parent-note'));
-    comment.append(node('p',item.body),button('Ответить',() => {
+    const reply = button('Ответить',() => {
       thread.replyTo = item.id;
       thread.replyName = item.author;
       renderReplyTarget(thread);
-      thread.form.elements.story.focus();
-    },'reply'));
+      thread.form.elements.story.focus({preventScroll:true});
+      thread.form.scrollIntoView({block:'nearest'});
+    },'reply');
+    const controls = node('div',undefined,'comment-controls');
+    const rating = node('div',undefined,'comment-rating');
+    const score = node('span',item.score ?? 0,'comment-score');
+    score.setAttribute('aria-live','polite');
+    const vote = async direction => {
+      if (thread.voting.has(item.id)) return;
+      thread.voting.add(item.id);
+      try {
+        Object.assign(item,await store.reactComment(thread.post.id,item.id,direction));
+        score.textContent = item.score;
+        up.setAttribute('aria-pressed',String(item.vote === 1));
+        down.setAttribute('aria-pressed',String(item.vote === -1));
+      } catch (error) { toast(message(error)); }
+      finally { thread.voting.delete(item.id); }
+    };
+    const up = button('↑',() => vote(1),'reply');
+    const down = button('↓',() => vote(-1),'reply');
+    up.setAttribute('aria-label','Поднять комментарий');
+    down.setAttribute('aria-label','Опустить комментарий');
+    up.setAttribute('aria-pressed',String(item.vote === 1));
+    down.setAttribute('aria-pressed',String(item.vote === -1));
+    rating.append(up,score,down);
+    controls.append(rating,reply);
+    comment.append(node('p',item.body),controls);
     fragment.append(comment);
     const children = descendants.get(item.id) || [];
     for (const child of children.slice().reverse()) stack.push({item:child,depth:depth + 1,parent:item.author});
@@ -439,6 +459,7 @@ async function loadComments(thread,append = false) {
 
 async function openThread(id,number) {
   openDialog('Обсуждение');
+  dialog.classList.add('discussion');
   threadDialog = true;
   const request = dialogRequest;
   dialogBody.append(node('p','Загружаем признание…','muted'));
@@ -454,16 +475,16 @@ async function openThread(id,number) {
     const more = button('Загрузить ещё ответы',event => guarded(event.currentTarget,() => loadComments(thread,true)),'outline more');
     more.hidden = true;
     const form = node('form',undefined,'comment-form');
-    form.innerHTML = `<div class="reply-target"></div>
+    form.innerHTML = `<h4 class="composer-title">Оставить комментарий</h4><div class="reply-target"></div>
       <label>Псевдоним<input name="author" minlength="2" maxlength="40" autocomplete="off" required></label>
       <p class="form-note">От 2 до 20 символов.</p>
       <label>Комментарий<textarea name="story" required maxlength="1600" rows="2"></textarea></label>
       <p class="error" role="alert"></p>
       <div class="form-actions"><button class="primary" type="submit">Отправить</button></div>`;
     const thread = {post,list,form,more,target:form.querySelector('.reply-target'),commentStatus:status,
-      replyTo:'',replyName:'',comments:[],cursor:null,revision:0};
+      replyTo:'',replyName:'',comments:[],cursor:null,revision:0,voting:new Set()};
     activeThread = thread;
-    dialogBody.replaceChildren(card(post,true),heading,status,list,more,form);
+    dialogBody.replaceChildren(card(post,true),heading,form,status,list,more);
     form.addEventListener('submit',event => {
       event.preventDefault();
       guarded(event.submitter,async () => {
@@ -588,7 +609,7 @@ async function start() {
       store = createDemo(flags.has('moderator'));
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
-      const {createFirebase} = await import('./firebase-store.js?v=4');
+      const {createFirebase} = await import('./firebase-store.js?v=5');
       store = await createFirebase(emulator ? {projectId:'demo-one-safimbas',apiKey:'demo-api-key',appId:'demo-app'} : firebaseConfig,emulator);
     }
     if (store) {

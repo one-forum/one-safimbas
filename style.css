@@ -102,6 +102,30 @@ textarea{resize:vertical;min-height:90px}
 .comment p{margin:5px 0}
 .parent-note{font-size:11px;color:var(--muted)}
 .comments,.comment-form{margin-top:13px}
+.discussion{width:min(780px,calc(100% - 24px))}
+.discussion .dialog-head{position:sticky;top:0;z-index:1;background:var(--panel)}
+.discussion .post{background:#291e2b}
+.discussion .post h3{font-size:clamp(20px,4vw,27px)}
+.discussion .post-text,.discussion .comment p{font-size:15px;line-height:1.55}
+.discussion .comment[data-depth]{margin-left:calc(var(--depth)*18px)}
+.discussion .comment .parent-note{font-size:11px;color:var(--muted)}
+.comment-form{background:#1d1620;border:1px solid var(--line);border-radius:13px;padding:12px}
+.composer-title{margin:0;font-size:15px}
+.reply-target:empty{display:none}
+.comment-controls,.comment-rating{display:flex;align-items:center;gap:6px}
+.comment-controls{margin-top:8px;flex-wrap:wrap}
+.comment-rating{border:1px solid var(--line);border-radius:8px;padding:2px}
+.comment-score{min-width:2ch;text-align:center;font-variant-numeric:tabular-nums;font-weight:800;font-size:13px}
+.comment-controls .reply{min-height:36px;font-size:13px}
+.comment-controls .reply[aria-pressed=true]{color:var(--ink);background:var(--accent)}
+@media(max-width:620px){
+  .discussion{width:100%;height:100dvh;max-width:none;max-height:none;margin:0;border:0;border-radius:0}
+  .discussion .dialog-head{padding-top:max(12px,env(safe-area-inset-top))}
+  .discussion #dialog-body{padding-bottom:max(18px,env(safe-area-inset-bottom))}
+  .discussion .comment[data-depth]{margin-left:calc(var(--depth)*9px)}
+  .discussion input,.discussion textarea{font-size:16px}
+  .comment-controls .reply{min-width:42px;min-height:42px}
+}
 .reply-target{display:flex;align-items:center;gap:8px;color:var(--accent);font-size:13px}
 #toast{position:fixed;z-index:3;right:16px;bottom:16px;max-width:min(370px,calc(100% - 32px));border-radius:10px;background:#ffd1e1;color:var(--ink);padding:11px 14px;box-shadow:0 8px 20px #0007;font-size:13px;font-weight:800}
 #toast:empty{display:none}

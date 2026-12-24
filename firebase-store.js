@@ -1,13 +1,13 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
-  getAuth, signInAnonymously, signInWithEmailAndPassword, signOut, connectAuthEmulator
+  getAuth, GoogleAuthProvider, signInAnonymously, signInWithPopup, signOut, connectAuthEmulator
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
   getFirestore, collection, collectionGroup, doc, getDoc, getDocs, setDoc, runTransaction,
   writeBatch, query, where, orderBy, limit, startAfter, serverTimestamp, increment, deleteDoc,
   connectFirestoreEmulator
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
-import { pageSize, commentPageSize, reviewStatus } from './model.js';
+import { pageSize, commentPageSize, reviewStatus } from './model.js?v=5';
 
 export async function createFirebase(config, emulator = false) {
   const app = initializeApp(config);
@@ -26,7 +26,8 @@ export async function createFirebase(config, emulator = false) {
   const thread = id => collection(postRef(id),'thread');
   const reactionList = uid => collection(db,'users',uid,'reactions');
   const reactionRef = (uid,id) => doc(reactionList(uid),id);
-  const moderator = uid => doc(db,'moderators',uid);
+  const commentVoteRef = (uid,postId,commentId) => doc(db,'users',uid,'commentVotes',postId,'items',commentId);
+  const ownerRef = doc(db,'forumAccess','owner');
   const emptyReaction = {vote:0,saved:false};
   const asRow = snapshot => ({id:snapshot.id,...snapshot.data()});
   const account = () => auth.currentUser?.isAnonymous === false ? auth.currentUser : null;
@@ -61,9 +62,13 @@ export async function createFirebase(config, emulator = false) {
   return {
     demo:false,
     async isModerator() {
-      return !!account() && (await getDoc(moderator(account().uid))).exists();
+      return !!account() && (await getDoc(ownerRef)).exists();
     },
-    loginModerator:(email,password) => signInWithEmailAndPassword(auth,email,password),
+    loginModerator() {
+      const provider = new GoogleAuthProvider();
+      provider.setCustomParameters({prompt:'select_account'});
+      return signInWithPopup(auth,provider);
+    },
     logout:() => signOut(auth),
     async feed(category,cursor) {
       const filters = [where('status','==','public')];
@@ -118,14 +123,35 @@ export async function createFirebase(config, emulator = false) {
     async comments(postId,cursor) {
       const {docs,next} = await page(thread(postId),[where('status','==','public')],
         orderBy('createdAt'),cursor,commentPageSize);
-      return {items:docs.map(asRow),next};
+      const uid = auth.currentUser?.uid;
+      const items = await Promise.all(docs.map(async entry => {
+        const vote = uid ? (await getDoc(commentVoteRef(uid,postId,entry.id))).data()?.vote : 0;
+        return {...asRow(entry),vote:vote ?? 0};
+      }));
+      return {items,next};
+    },
+    async reactComment(postId,commentId,direction) {
+      const {uid} = await writer();
+      const reference = doc(thread(postId),commentId);
+      const voteRef = commentVoteRef(uid,postId,commentId);
+      return runTransaction(db,async transaction => {
+        const comment = await transaction.get(reference);
+        const previousVote = await transaction.get(voteRef);
+        if (comment.data()?.status !== 'public') throw new Error('Комментарий недоступен.');
+        const before = previousVote.data()?.vote ?? 0;
+        const vote = before === direction ? 0 : direction;
+        const score = (comment.data().score ?? 0) + vote - before;
+        transaction.set(voteRef,{vote});
+        transaction.update(reference,{score});
+        return {vote,score};
+      });
     },
     async submitComment(postId,data) {
       await writer();
       const status = reviewStatus(data.author,data.body);
       const reference = doc(thread(postId));
       const batch = writeBatch(db);
-      batch.set(reference,{...data,status,createdAt:serverTimestamp()});
+      batch.set(reference,{...data,status,score:0,createdAt:serverTimestamp()});
       if (status === 'public') addCommentCount(batch,postId,reference.id);
       await batch.commit();
       return {id:reference.id,status};
