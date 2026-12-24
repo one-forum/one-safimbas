@@ -543,7 +543,7 @@ async function start() {
   categoryButtons();
   try {
     const emulator = local && flags.has('emulator');
-    if (flags.has('demo') || (local && !firebaseConfig && !emulator)) {
+    if (flags.has('demo') || (!firebaseConfig && !emulator)) {
       store = createDemo();
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
