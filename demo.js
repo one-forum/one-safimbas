@@ -29,9 +29,26 @@ export function createDemo(moderator = false) {
     }}
   };
   let state;
-  try { state = JSON.parse(localStorage.getItem(key)) || initial; }
-  catch { state = initial; }
+  function refresh() {
+    try { state = JSON.parse(localStorage.getItem(key)) || structuredClone(initial); }
+    catch { state = structuredClone(initial); }
+    const records = Object.values(state.posts);
+    state.lastNumber = records.reduce((last, post) => Math.max(last, post.number || 0), state.lastNumber || 0);
+    const legacy = records.filter(post => ['public','hidden'].includes(post.status) && !post.number)
+      .sort((a,b) => a.publishedAt - b.publishedAt);
+    for (const post of legacy) post.number = ++state.lastNumber;
+  }
+  refresh();
   const persist = () => localStorage.setItem(key, JSON.stringify(state));
+  async function write(operation) {
+    const apply = () => {
+      refresh();
+      const result = operation();
+      persist();
+      return result;
+    };
+    return globalThis.navigator?.locks ? navigator.locks.request(key,apply) : apply();
+  }
   const rows = entries => Object.entries(entries).map(([id, value]) => row(id,value));
   const row = (id,value) => ({id,...value,example:Object.hasOwn(examples,id)});
   const page = (items, cursor, size) => {
@@ -44,34 +61,46 @@ export function createDemo(moderator = false) {
     async isModerator() { return moderator; },
     legacyBookmarks:() => Object.keys(state.reactions).filter(id => state.reactions[id]?.saved),
     async feed(category, cursor) {
+      refresh();
       return page(rows(state.posts).filter(post => post.status === 'public' && (!category || post.tags.includes(category)))
         .sort((a,b) => b.publishedAt - a.publishedAt), cursor, pageSize);
     },
-    async post(id) { return state.posts[id]?.status === 'public' ? row(id,state.posts[id]) : null; },
-    async reactions(ids) { return new Map(ids.map(id => [id, mark(id)])); },
-    async react(id, action) {
+    async post(id) {
+      refresh();
+      return state.posts[id]?.status === 'public' ? row(id,state.posts[id]) : null;
+    },
+    async numberedPost(number) {
+      refresh();
+      const match = rows(state.posts).find(post => post.number === number);
+      return !match || match.status === 'public' ? match : {number,status:'deleted'};
+    },
+    async reactions(ids) {
+      refresh();
+      return new Map(ids.map(id => [id, mark(id)]));
+    },
+    react:(id, action) => write(() => {
       const post = state.posts[id];
       if (post?.status !== 'public') throw new Error('Признание недоступно.');
       const before = mark(id);
       const after = {...before,vote:before.vote === action ? 0 : action};
       post.score += after.vote - before.vote;
       state.reactions[id] = after;
-      persist();
       return {reaction:after, score:post.score};
-    },
-    async submitPost(data) {
+    }),
+    submitPost:data => write(() => {
       const id = crypto.randomUUID();
       const status = reviewStatus(data.author, data.title, data.body);
-      state.posts[id] = {...data, status, publishedAt:Date.now(), createdAt:Date.now(), score:0, saves:0, comments:0};
-      persist();
+      const number = status === 'public' ? ++state.lastNumber : null;
+      state.posts[id] = {...data, status, number, publishedAt:number ? Date.now() : null, createdAt:Date.now(), score:0, saves:0, comments:0};
       return {id,status};
-    },
+    }),
     async comments(id, cursor) {
+      refresh();
       const posts = rows(state.threads[id] || {}).filter(item => item.status === 'public');
       posts.sort((a,b) => a.createdAt - b.createdAt);
       return page(posts, cursor, commentPageSize);
     },
-    async submitComment(postId, data) {
+    submitComment:(postId, data) => write(() => {
       const post = state.posts[postId];
       if (post?.status !== 'public') throw new Error('Обсуждение недоступно.');
       const id = crypto.randomUUID();
@@ -79,17 +108,17 @@ export function createDemo(moderator = false) {
       state.threads[postId] ??= {};
       state.threads[postId][id] = {...data, status, createdAt:Date.now()};
       if (status === 'public') post.comments++;
-      persist();
       return {id,status};
-    },
+    }),
     async pending() {
       if (!moderator) throw new Error('Доступно только в режиме модерации.');
+      refresh();
       const posts = rows(state.posts).filter(item => item.status === 'pending');
       const comments = Object.entries(state.threads).flatMap(([postId, entries]) =>
         rows(entries).filter(item => item.status === 'pending').map(item => ({...item,postId})));
       return [...posts,...comments].sort((a,b) => a.createdAt - b.createdAt);
     },
-    async moderate(item, status) {
+    moderate:(item, status) => write(() => {
       if (!moderator) throw new Error('Доступно только в режиме модерации.');
       const target = item.postId ? state.threads[item.postId]?.[item.id] : state.posts[item.id];
       if (!target || target.status !== 'pending') throw new Error('Материал уже обработан.');
@@ -98,14 +127,26 @@ export function createDemo(moderator = false) {
         if (post?.status !== 'public') throw new Error('Признание недоступно.');
         post.comments++;
       }
-      target.status = status;
-      target.publishedAt = Date.now();
-      persist();
-    },
-    async hide(id) {
+      if (!item.postId && status === 'public') {
+        target.number = ++state.lastNumber;
+        target.publishedAt = Date.now();
+      }
+      if (status === 'rejected') {
+        if (item.postId) delete state.threads[item.postId][item.id];
+        else delete state.posts[item.id];
+      } else {
+        target.status = status;
+      }
+    }),
+    async deleting() { return []; },
+    removePost:id => write(() => {
       if (!moderator) throw new Error('Доступно только в режиме модерации.');
-      state.posts[id].status = 'hidden';
-      persist();
-    }
+      const post = state.posts[id];
+      if (!post || post.status === 'deleted') return;
+      if (!post.number) throw new Error('Признание ещё не опубликовано.');
+      state.posts[id] = {number:post.number,status:'deleted'};
+      delete state.threads[id];
+      delete state.reactions[id];
+    })
   };
 }

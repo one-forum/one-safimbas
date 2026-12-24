@@ -1,6 +1,6 @@
 import { categories, pageSize } from './model.js';
 import { firebaseConfig } from './firebase-config.js';
-import { createDemo } from './demo.js?v=3';
+import { createDemo } from './demo.js?v=4';
 
 const $ = selector => document.querySelector(selector);
 const dialog = $('#dialog');
@@ -21,6 +21,7 @@ let bookmarks = [];
 let toastTimer;
 let reactions = new Map();
 let activeThread = null;
+let threadDialog = false;
 let threadBackHash = '';
 const inFlight = new Set();
 const emptyReaction = {vote:0};
@@ -113,7 +114,7 @@ function actions(post,inThread) {
   votes.append(up,node('span',post.score),down);
   bar.append(votes);
   if (!inThread) {
-    const comments = button('◌ ' + post.comments,() => navigateThread(post.id));
+    const comments = button('◌ ' + post.comments,() => navigateThread(post));
     comments.setAttribute('aria-label','Комментарии: ' + post.comments);
     bar.append(comments);
   }
@@ -121,19 +122,25 @@ function actions(post,inThread) {
   const save = button(saved ? '▣ В закладках' : '▢ Сохранить',() => toggleBookmark(post));
   save.setAttribute('aria-label',saved ? 'Убрать из закладок' : 'Сохранить в закладки');
   save.setAttribute('aria-pressed',String(saved));
-  const share = button('↗',async () => {
+  const share = button('↗ Скопировать ссылку',async () => {
     const link = new URL(location.href);
-    link.hash = 'post=' + encodeURIComponent(post.id);
+    link.search = store.demo ? '?demo=1' : '';
+    link.hash = postHash(post);
     try { await navigator.clipboard.writeText(link.href); toast('Ссылка скопирована.'); }
     catch { window.prompt('Ссылка на признание',link.href); }
   });
   share.setAttribute('aria-label','Скопировать ссылку');
   bar.append(save,share);
-  if (isModerator && inThread) {
-    bar.append(button('Скрыть запись',async event => {
-      if (!confirm('Скрыть признание и его обсуждение из публичной ленты?')) return;
-      await guarded(event.currentTarget,async () => { await store.hide(post.id); dialog.close(); await showFeed(view,category); toast('Признание скрыто.'); });
-    }));
+  if (isModerator) {
+    bar.append(button('Удалить навсегда',event => {
+      if (!confirm('Удалить признание, включая комментарии? Восстановить его будет нельзя.')) return;
+      guarded(event.currentTarget,async () => {
+        await store.removePost(post.id);
+        if (inThread) dialog.close();
+        await loadFeed();
+        toast(post.number ? 'Признание #' + post.number + ' удалено.' : 'Признание удалено.');
+      });
+    },'delete-post'));
   }
   return bar;
 }
@@ -142,8 +149,19 @@ function card(post,inThread = false) {
   const article = node('article',undefined,'post');
   article.dataset.postId = post.id;
   const title = node('h3');
-  title.append(inThread ? node('span',post.title) : button(post.title,() => navigateThread(post.id),'post-title'));
-  article.append(authorMeta(post,true),title,node('p',post.body,'post-text' + (inThread ? '' : ' excerpt')),actions(post,inThread));
+  title.append(inThread ? node('span',post.title) : button(post.title,() => navigateThread(post),'post-title'));
+  const meta = authorMeta(post,true);
+  if (post.number) {
+    const reference = node('a','#' + post.number,'post-number');
+    reference.href = postHash(post);
+    if (!inThread) reference.addEventListener('click',event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      navigateThread(post);
+    });
+    meta.prepend(reference);
+  }
+  article.append(meta,title,node('p',post.body,'post-text' + (inThread ? '' : ' excerpt')),actions(post,inThread));
   return article;
 }
 
@@ -352,9 +370,19 @@ function openModeratorLogin() {
   });
 }
 
-function navigateThread(id) {
-  threadBackHash = location.hash.startsWith('#post=') ? '' : location.hash;
-  location.hash = 'post=' + encodeURIComponent(id);
+function postHash(post) {
+  return post.number ? '#' + post.number : '#post=' + encodeURIComponent(post.id);
+}
+
+function isPostHash(hash) {
+  return /^#[1-9]\d{0,15}$/.test(hash) || hash.startsWith('#post=');
+}
+
+function navigateThread(post) {
+  threadBackHash = isPostHash(location.hash) ? '' : location.hash;
+  const hash = postHash(post);
+  if (location.hash === hash) readHash();
+  else location.hash = hash;
 }
 
 function renderComments(thread) {
@@ -409,13 +437,15 @@ async function loadComments(thread,append = false) {
   }
 }
 
-async function openThread(id) {
+async function openThread(id,number) {
   openDialog('Обсуждение');
+  threadDialog = true;
   const request = dialogRequest;
   dialogBody.append(node('p','Загружаем признание…','muted'));
   try {
-    const post = await store.post(id);
-    if (!post) throw new Error('Признание недоступно или ещё на проверке.');
+    const post = number ? await store.numberedPost(number) : await store.post(id);
+    if (!post) throw new Error(number ? 'Признание #' + number + ' не найдено.' : 'Признание недоступно.');
+    if (post.status === 'deleted') throw new Error('Признание #' + number + ' удалено.');
     await syncReactions([post]);
     if (request !== dialogRequest || !dialog.open) return;
     const heading = node('h3','Комментарии','thread-title');
@@ -464,7 +494,7 @@ async function openModeration() {
   const request = dialogRequest;
   dialogBody.append(node('p','Загружаем очередь…','muted'));
   try {
-    const items = await store.pending();
+    const [items,deleting] = await Promise.all([store.pending(),store.deleting()]);
     if (request !== dialogRequest || !dialog.open) return;
     dialogBody.replaceChildren();
     if (!store.demo) {
@@ -476,11 +506,21 @@ async function openModeration() {
       }),'outline'));
     }
     if (!items.length) dialogBody.append(node('p','Очередь пуста.','empty'));
+    for (const post of deleting) {
+      const notice = node('article',undefined,'review');
+      notice.append(node('p',post.number ? 'Признание #' + post.number + ' удаляется.' : 'Признание удаляется.'),
+        button('Завершить удаление',event => guarded(event.currentTarget,async () => {
+          await store.removePost(post.id);
+          await openModeration();
+          await loadFeed();
+        }),'outline'));
+      dialogBody.append(notice);
+    }
     for (const item of items) {
       const review = node('article',undefined,'review');
       review.append(node('h3',item.title || 'Комментарий'),authorMeta(item),node('p',item.body));
       const controls = node('div',undefined,'form-actions');
-      for (const [status,label,style] of [['public','Одобрить','primary'],['rejected','Отклонить','outline']]) {
+      for (const [status,label,style] of [['public','Опубликовать','primary'],['rejected','Отклонить','outline']]) {
         controls.append(button(label,event => guarded(event.currentTarget,async () => {
           await store.moderate(item,status);
           await openModeration();
@@ -497,8 +537,13 @@ async function openModeration() {
 
 async function readHash() {
   if (!store) return;
+  if (!isPostHash(location.hash)) {
+    if (threadDialog) dialog.close();
+    return;
+  }
   if (!location.hash.startsWith('#post=')) {
-    if (activeThread) dialog.close();
+    const number = Number(location.hash.slice(1));
+    if (Number.isSafeInteger(number)) await openThread(null,number);
     return;
   }
   let id;
@@ -509,7 +554,9 @@ async function readHash() {
 dialog.addEventListener('close',() => {
   dialogRequest++;
   activeThread = null;
-  if (location.hash.startsWith('#post=')) history.replaceState(null,'',threadBackHash || location.pathname + location.search);
+  threadDialog = false;
+  if (isPostHash(location.hash)) history.replaceState(null,'',threadBackHash || location.pathname + location.search);
+  threadBackHash = '';
 });
 dialog.querySelector('[data-close]').addEventListener('click',() => dialog.close());
 window.addEventListener('hashchange',readHash);
@@ -541,7 +588,7 @@ async function start() {
       store = createDemo(flags.has('moderator'));
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
-      const {createFirebase} = await import('./firebase-store.js?v=3');
+      const {createFirebase} = await import('./firebase-store.js?v=4');
       store = await createFirebase(emulator ? {projectId:'demo-one-safimbas',apiKey:'demo-api-key',appId:'demo-app'} : firebaseConfig,emulator);
     }
     if (store) {

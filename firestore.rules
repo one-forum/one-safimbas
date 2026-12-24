@@ -42,6 +42,27 @@ service cloud.firestore {
       return /databases/$(database)/documents/posts/$(id);
     }
 
+    function sequencePath() {
+      return /databases/$(database)/documents/forum/postSequence;
+    }
+
+    function numberPath(number) {
+      let key = string(number);
+      return /databases/$(database)/documents/postNumbers/$(key);
+    }
+
+    function lastNumber() {
+      let path = sequencePath();
+      return exists(path) ? get(path).data.lastNumber : 0;
+    }
+
+    function validNumberAllocation(postId, number) {
+      let sequence = getAfter(sequencePath()).data;
+      return number is int && number == lastNumber() + 1 &&
+        sequence.lastNumber == number && sequence.lastPostId == postId &&
+        getAfter(numberPath(number)).data.postId == postId;
+    }
+
     function commentPath(postId, commentId) {
       return /databases/$(database)/documents/posts/$(postId)/thread/$(commentId);
     }
@@ -92,8 +113,8 @@ service cloud.firestore {
         getAfter(parent).data.lastCommentId == commentId;
     }
 
-    function validPost(next) {
-      return next.keys().hasOnly(['author','title','body','tags','status','createdAt','publishedAt',
+    function validPost(postId, next) {
+      return next.keys().hasOnly(['author','title','body','tags','status','createdAt','publishedAt','number',
         'score','saves','comments','lastCommentId']) &&
         bounded(next.author,2,20) && bounded(next.title,1,120) && bounded(next.body,1,4000) &&
         next.tags is list && next.tags.size() >= 1 && next.tags.size() <= 4 &&
@@ -101,17 +122,42 @@ service cloud.firestore {
         next.tags.hasOnly(['shame','desire','hate','anger','love','fear','loneliness','guilt','joy','other']) &&
         next.score == 0 && next.saves == 0 && next.comments == 0 && next.lastCommentId == '' &&
         next.createdAt == request.time && initialStatus(next,next.title) &&
-        next.publishedAt == (next.status == 'public' ? request.time : null);
+        (next.status == 'public'
+          ? next.publishedAt == request.time && validNumberAllocation(postId,next.number)
+          : next.publishedAt == null && next.number == null);
     }
 
-    function postModerationUpdate() {
+    function postModerationUpdate(postId) {
       let next = request.resource.data;
       return (resource.data.status == 'pending' && next.status == 'public' &&
           next.publishedAt == request.time &&
-          next.diff(resource.data).affectedKeys().hasOnly(['status','publishedAt'])) ||
-        (next.diff(resource.data).affectedKeys().hasOnly(['status']) &&
-          ((resource.data.status == 'pending' && next.status == 'rejected') ||
-           (resource.data.status == 'public' && next.status == 'hidden')));
+          next.diff(resource.data).affectedKeys().hasOnly(['status','publishedAt','number']) &&
+          validNumberAllocation(postId,next.number)) ||
+        (resource.data.status == 'public' && next.status == 'deleting' &&
+          next.keys().hasOnly(['status','number','deletedAt']) &&
+          next.number == resource.data.get('number',null) && next.deletedAt == request.time) ||
+        (resource.data.status == 'deleting' && next.status == 'deleted' &&
+          next.diff(resource.data).affectedKeys().hasOnly(['status']));
+    }
+
+    match /forum/postSequence {
+      allow get: if signedIn();
+      allow create, update: if signedIn() &&
+        request.resource.data.keys().hasOnly(['lastNumber','lastPostId']) &&
+        request.resource.data.lastPostId is string &&
+        request.resource.data.lastPostId.matches('[A-Za-z0-9]{20}') &&
+        validNumberAllocation(request.resource.data.lastPostId,request.resource.data.lastNumber);
+    }
+
+    match /postNumbers/{key} {
+      allow get: if true;
+      allow create: if signedIn() && request.resource.data.keys().hasOnly(['postId','number']) &&
+        request.resource.data.postId is string &&
+        request.resource.data.postId.matches('[A-Za-z0-9]{20}') &&
+        string(request.resource.data.number) == key &&
+        validNumberAllocation(request.resource.data.postId,request.resource.data.number) &&
+        getAfter(postPath(request.resource.data.postId)).data.status == 'public' &&
+        getAfter(postPath(request.resource.data.postId)).data.number == request.resource.data.number;
     }
 
     match /moderators/{uid} {
@@ -119,15 +165,16 @@ service cloud.firestore {
     }
 
     match /posts/{postId} {
-      allow get: if resource == null || resource.data.status == 'public' || moderator();
+      allow get: if resource == null || resource.data.status in ['public','deleting','deleted'] || moderator();
       allow list: if (resource.data.status == 'public' || moderator()) && request.query.limit <= 30;
-      allow create: if signedIn() && validPost(request.resource.data);
+      allow create: if signedIn() && validPost(postId,request.resource.data);
+      allow delete: if moderator() && resource.data.status == 'pending';
       allow update: if signedIn() && (
         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['score','saves']) &&
           postReactionUpdate(postId)) ||
         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments','lastCommentId']) &&
           commentCounterUpdate(postId)) ||
-        (moderator() && postModerationUpdate())
+        (moderator() && postModerationUpdate(postId))
       );
 
       match /thread/{commentId} {
@@ -148,7 +195,10 @@ service cloud.firestore {
         allow get: if publicPost() && resource.data.status == 'public';
         allow list: if publicPost() && resource.data.status == 'public' && request.query.limit <= 30;
         allow create: if signedIn() && publicPost() && validComment(request.resource.data) &&
+          getAfter(postPath(postId)).data.status == 'public' &&
           (request.resource.data.status == 'pending' || commentCountMatched(postId,commentId));
+        allow delete: if moderator() &&
+          (resource.data.status == 'pending' || get(postPath(postId)).data.status == 'deleting');
         allow update: if moderator() && resource.data.status == 'pending' &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
           (request.resource.data.status == 'rejected' ||

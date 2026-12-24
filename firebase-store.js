@@ -4,7 +4,7 @@ import {
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
   getFirestore, collection, collectionGroup, doc, getDoc, getDocs, setDoc, runTransaction,
-  writeBatch, query, where, orderBy, limit, startAfter, serverTimestamp, increment,
+  writeBatch, query, where, orderBy, limit, startAfter, serverTimestamp, increment, deleteDoc,
   connectFirestoreEmulator
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-firestore.js';
 import { pageSize, commentPageSize, reviewStatus } from './model.js';
@@ -21,6 +21,8 @@ export async function createFirebase(config, emulator = false) {
 
   const posts = collection(db, 'posts');
   const postRef = id => doc(posts,id);
+  const sequenceRef = doc(db,'forum','postSequence');
+  const numberRef = number => doc(db,'postNumbers',String(number));
   const thread = id => collection(postRef(id),'thread');
   const reactionList = uid => collection(db,'users',uid,'reactions');
   const reactionRef = (uid,id) => doc(reactionList(uid),id);
@@ -44,6 +46,14 @@ export async function createFirebase(config, emulator = false) {
     const snapshot = await getDoc(postRef(id));
     return snapshot.exists() && snapshot.data().status === 'public' ? asRow(snapshot) : null;
   }
+  async function allocateNumber(transaction,postId) {
+    const sequence = await transaction.get(sequenceRef);
+    const number = (sequence.data()?.lastNumber ?? 0) + 1;
+    if (!Number.isSafeInteger(number)) throw new Error('Достигнут предел номеров.');
+    transaction.set(sequenceRef,{lastNumber:number,lastPostId:postId});
+    transaction.set(numberRef(number),{postId,number});
+    return number;
+  }
   function addCommentCount(batch, postId, commentId) {
     batch.update(postRef(postId), {comments:increment(1),lastCommentId:commentId});
   }
@@ -62,6 +72,13 @@ export async function createFirebase(config, emulator = false) {
       return {items:docs.map(asRow),next};
     },
     post:loadPost,
+    async numberedPost(number) {
+      const link = await getDoc(numberRef(number));
+      if (!link.exists()) return null;
+      const snapshot = await getDoc(postRef(link.data().postId));
+      if (snapshot.data()?.status === 'public') return asRow(snapshot);
+      return {number,status:'deleted'};
+    },
     async reactions(ids) {
       const uid = auth.currentUser?.uid;
       if (!uid) return new Map();
@@ -89,8 +106,13 @@ export async function createFirebase(config, emulator = false) {
       await writer();
       const status = reviewStatus(data.author,data.title,data.body);
       const reference = doc(posts);
-      await setDoc(reference,{...data,status,createdAt:serverTimestamp(),publishedAt:status === 'public' ? serverTimestamp() : null,
-        score:0,saves:0,comments:0,lastCommentId:''});
+      const record = {...data,status,createdAt:serverTimestamp(),publishedAt:null,number:null,
+        score:0,saves:0,comments:0,lastCommentId:''};
+      if (status === 'pending') await setDoc(reference,record);
+      else await runTransaction(db,async transaction => {
+        const number = await allocateNumber(transaction,reference.id);
+        transaction.set(reference,{...record,number,publishedAt:serverTimestamp()});
+      });
       return {id:reference.id,status};
     },
     async comments(postId,cursor) {
@@ -115,24 +137,56 @@ export async function createFirebase(config, emulator = false) {
         page(posts,filter,order,null,30),
         page(collectionGroup(db,'thread'),filter,order,null,30)
       ]);
-      const comments = commentPage.docs.map(entry => ({...asRow(entry),postId:entry.ref.parent.parent.id}));
-      return [...postPage.docs.map(asRow),...comments].sort((a,b) => a.createdAt.toMillis() - b.createdAt.toMillis());
+      const comments = await Promise.all(commentPage.docs.map(async entry => {
+        const parent = await getDoc(entry.ref.parent.parent);
+        return parent.data()?.status === 'public' ? {...asRow(entry),postId:parent.id} : null;
+      }));
+      return [...postPage.docs.map(asRow),...comments.filter(Boolean)].sort((a,b) => a.createdAt.toMillis() - b.createdAt.toMillis());
     },
     async moderate(item,status) {
       const reference = item.postId ? doc(thread(item.postId),item.id) : postRef(item.id);
+      if (status === 'rejected') return deleteDoc(reference);
       await runTransaction(db,async transaction => {
         const snapshot = await transaction.get(reference);
         if (snapshot.data()?.status !== 'pending') throw new Error('Материал уже обработан.');
         const patch = {status};
-        if (!item.postId && status === 'public') patch.publishedAt = serverTimestamp();
+        if (!item.postId && status === 'public') {
+          patch.number = await allocateNumber(transaction,item.id);
+          patch.publishedAt = serverTimestamp();
+        }
         if (item.postId && status === 'public') addCommentCount(transaction,item.postId,item.id);
         transaction.update(reference,patch);
       });
     },
-    async hide(id) {
-      const batch = writeBatch(db);
-      batch.update(postRef(id),{status:'hidden'});
-      await batch.commit();
+    async deleting() {
+      const snapshot = await getDocs(query(posts,where('status','==','deleting'),limit(30)));
+      return snapshot.docs.map(asRow);
+    },
+    async removePost(id) {
+      const reference = postRef(id);
+      const deleting = await runTransaction(db,async transaction => {
+        const snapshot = await transaction.get(reference);
+        const post = snapshot.data();
+        if (!post || post.status === 'deleted') return false;
+        if (post.status === 'public') {
+          transaction.set(reference,{status:'deleting',number:post.number ?? null,deletedAt:serverTimestamp()});
+        } else if (post.status !== 'deleting') {
+          throw new Error('Признание недоступно.');
+        }
+        return true;
+      });
+      if (!deleting) return;
+      while (true) {
+        const comments = await getDocs(query(thread(id),limit(8)));
+        if (comments.empty) break;
+        const batch = writeBatch(db);
+        for (const comment of comments.docs) batch.delete(comment.ref);
+        await batch.commit();
+      }
+      await runTransaction(db,async transaction => {
+        const snapshot = await transaction.get(reference);
+        if (snapshot.data()?.status === 'deleting') transaction.update(reference,{status:'deleted'});
+      });
     }
   };
 }
