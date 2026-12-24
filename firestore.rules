@@ -1,0 +1,173 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function member() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function moderator() {
+      return member() && exists(/databases/$(database)/documents/moderators/$(request.auth.uid));
+    }
+
+    function bounded(value, min, max) {
+      return value is string && value.size() >= min && value.size() <= max &&
+        value.matches('(?s).*[^\\s].*');
+    }
+
+    function directReview(value) {
+      return value.matches('(?is).*(убью тебя|убь[её]м тебя|найду и убью|слить адрес|слив персональных данных|травить до смерти).*');
+    }
+
+    function armyTopic(value) {
+      return value.matches('(?is).*(армия|армию|армии|войска|вооруж[её]нн[а-яё]*\\s+сил[а-яё]*|вс\\s+рф|военнослужащ).*');
+    }
+
+    function armyContext(value) {
+      return value.matches('(?is).*(дискредитир|призыв[а-яё]*\\s+к\\s+насилию|напад[а-яё]*\\s+на|призыва[а-яё]*\\s+убивать|фейк[а-яё]*\\s+про).*');
+    }
+
+    function initialStatus(content, title) {
+      let suspicious =
+        directReview(content.author) || directReview(content.body) || directReview(title) ||
+        ((armyTopic(content.author) || armyTopic(content.body) || armyTopic(title)) &&
+          (armyContext(content.author) || armyContext(content.body) || armyContext(title)));
+      return content.status == (suspicious ? 'pending' : 'public');
+    }
+
+    function postPath(id) {
+      return /databases/$(database)/documents/posts/$(id);
+    }
+
+    function commentPath(postId, commentId) {
+      return /databases/$(database)/documents/posts/$(postId)/thread/$(commentId);
+    }
+
+    function reactionPath(uid, id) {
+      return /databases/$(database)/documents/users/$(uid)/reactions/$(id);
+    }
+
+    function priorReaction(path) {
+      return exists(path) ? get(path).data : {'vote': 0, 'saved': false};
+    }
+
+    function validReaction(after, before) {
+      return after.keys().hasOnly(['vote','saved']) &&
+        after.vote in [-1,0,1] && after.saved is bool &&
+        (after.saved == before.saved || member());
+    }
+
+    function matchingTotals(beforePost, afterPost, beforeReaction, afterReaction) {
+      let deltaSaves = (afterReaction.saved ? 1 : 0) - (beforeReaction.saved ? 1 : 0);
+      return beforePost.status == 'public' &&
+        afterPost.diff(beforePost).affectedKeys().hasOnly(['score','saves']) &&
+        afterPost.score == beforePost.score + afterReaction.vote - beforeReaction.vote &&
+        afterPost.saves == beforePost.saves + deltaSaves;
+    }
+
+    function postReactionUpdate(postId) {
+      let path = reactionPath(request.auth.uid, postId);
+      let before = priorReaction(path);
+      let after = getAfter(path).data;
+      return validReaction(after,before) && matchingTotals(resource.data,request.resource.data,before,after);
+    }
+
+    function commentCounterUpdate(postId) {
+      let next = request.resource.data;
+      let path = commentPath(postId,next.lastCommentId);
+      return resource.data.status == 'public' && next.lastCommentId is string &&
+        next.lastCommentId.matches('[A-Za-z0-9]{20}') &&
+        next.diff(resource.data).affectedKeys().hasOnly(['comments','lastCommentId']) &&
+        next.comments == resource.data.comments + 1 &&
+        (!exists(path) || get(path).data.status == 'pending') &&
+        getAfter(path).data.status == 'public';
+    }
+
+    function commentCountMatched(postId, commentId) {
+      let parent = postPath(postId);
+      return getAfter(parent).data.comments == get(parent).data.comments + 1 &&
+        getAfter(parent).data.lastCommentId == commentId;
+    }
+
+    function validPost(next) {
+      return next.keys().hasOnly(['author','title','body','tags','status','createdAt','publishedAt',
+        'score','saves','comments','lastCommentId']) &&
+        bounded(next.author,2,20) && bounded(next.title,1,120) && bounded(next.body,1,4000) &&
+        next.tags is list && next.tags.size() >= 1 && next.tags.size() <= 4 &&
+        next.tags.toSet().size() == next.tags.size() &&
+        next.tags.hasOnly(['shame','desire','hate','anger','love','fear','loneliness','guilt','joy','other']) &&
+        next.score == 0 && next.saves == 0 && next.comments == 0 && next.lastCommentId == '' &&
+        next.createdAt == request.time && initialStatus(next,next.title) &&
+        next.publishedAt == (next.status == 'public' ? request.time : null);
+    }
+
+    function postModerationUpdate() {
+      let next = request.resource.data;
+      return (resource.data.status == 'pending' && next.status == 'public' &&
+          next.publishedAt == request.time &&
+          next.diff(resource.data).affectedKeys().hasOnly(['status','publishedAt'])) ||
+        (next.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          ((resource.data.status == 'pending' && next.status == 'rejected') ||
+           (resource.data.status == 'public' && next.status == 'hidden')));
+    }
+
+    match /moderators/{uid} {
+      allow get: if member() && request.auth.uid == uid;
+    }
+
+    match /posts/{postId} {
+      allow get: if resource == null || resource.data.status == 'public' || moderator();
+      allow list: if (resource.data.status == 'public' || moderator()) && request.query.limit <= 30;
+      allow create: if signedIn() && validPost(request.resource.data);
+      allow update: if signedIn() && (
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['score','saves']) &&
+          postReactionUpdate(postId)) ||
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments','lastCommentId']) &&
+          commentCounterUpdate(postId)) ||
+        (moderator() && postModerationUpdate())
+      );
+
+      match /thread/{commentId} {
+        function publicPost() {
+          return get(postPath(postId)).data.status == 'public';
+        }
+
+        function validComment(next) {
+          return next.keys().hasOnly(['author','body','parentId','status','createdAt']) &&
+            bounded(next.author,2,20) && bounded(next.body,1,1600) &&
+            next.parentId is string &&
+            (next.parentId == '' ||
+              (next.parentId.matches('[A-Za-z0-9]{20}') &&
+                get(commentPath(postId,next.parentId)).data.status == 'public')) &&
+            next.createdAt == request.time && initialStatus(next,'');
+        }
+
+        allow get: if publicPost() && resource.data.status == 'public';
+        allow list: if publicPost() && resource.data.status == 'public' && request.query.limit <= 30;
+        allow create: if signedIn() && publicPost() && validComment(request.resource.data) &&
+          (request.resource.data.status == 'pending' || commentCountMatched(postId,commentId));
+        allow update: if moderator() && resource.data.status == 'pending' &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']) &&
+          (request.resource.data.status == 'rejected' ||
+            (request.resource.data.status == 'public' && publicPost() && commentCountMatched(postId,commentId)));
+      }
+    }
+
+    match /{path=**}/thread/{commentId} {
+      allow get: if moderator();
+      allow list: if moderator() && request.query.limit <= 30;
+    }
+
+    match /users/{uid}/reactions/{postId} {
+      allow get: if signedIn() && request.auth.uid == uid;
+      allow list: if member() && request.auth.uid == uid && request.query.limit <= 30;
+      allow create,update: if signedIn() && request.auth.uid == uid &&
+        validReaction(request.resource.data,priorReaction(reactionPath(uid,postId))) &&
+        matchingTotals(get(postPath(postId)).data,getAfter(postPath(postId)).data,
+          priorReaction(reactionPath(uid,postId)),request.resource.data);
+    }
+  }
+}

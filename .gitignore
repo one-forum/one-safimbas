@@ -1,0 +1,5 @@
+.firebase/
+firebase-debug.log
+firestore-debug.log
+firebase-export-*/
+node_modules/

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#18121c">
+  <meta name="description" content="Анонимные признания и разговоры под псевдонимом на форуме ОНЭ × SAFIMBAS.">
+  <title>ОНЭ × SAFIMBAS — Анонимные признания</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="#" aria-label="ОНЭ × SAFIMBAS — главная"><span class="brand-mark" aria-hidden="true">✦</span> ОНЭ <span class="cross">×</span> SAFIMBAS</a>
+      <nav aria-label="Навигация">
+        <button data-nav="latest" class="nav-feed">Лента</button>
+        <button data-nav="saved">Закладки</button>
+        <button data-nav="moderation" id="mod-nav" hidden>Модерация</button>
+        <button data-nav="account" class="outline" id="account">Войти</button>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section class="hero" aria-labelledby="main-title">
+      <div class="hero-copy">
+        <h1 id="main-title">Анонимные<br><em>признания.</em></h1>
+        <p>Расскажи о том, что давно держишь в себе.<br class="desktop"> Или послушай тех, кто уже решился.</p>
+        <div class="hero-actions">
+          <button class="primary" data-nav="compose"><span aria-hidden="true">＋</span> Написать признание</button>
+          <button class="outline" data-nav="latest">К новейшим <span aria-hidden="true">↓</span></button>
+        </div>
+      </div>
+      <div class="hero-art" aria-hidden="true"><div class="orbit"></div><div class="orbit second"></div><span class="spark">✦</span><span class="spark small">✧</span><div class="bubble back"></div><div class="bubble front"><i></i><i></i><i></i></div></div>
+    </section>
+    <section class="categories" aria-labelledby="category-title">
+      <h2 id="category-title">Категории</h2>
+      <div id="categories" class="category-list"></div>
+    </section>
+    <section id="feed" class="feed" aria-labelledby="feed-title">
+      <div class="feed-main">
+        <div class="feed-heading"><h2 id="feed-title" tabindex="-1">Новейшие</h2><button class="outline refresh" id="refresh" type="button">↻ <span>Обновить</span></button></div>
+        <p id="feed-status" class="muted" role="status" hidden></p>
+        <div id="posts"></div>
+        <button id="more" class="outline more" hidden>Загрузить ещё</button>
+      </div>
+      <aside class="rules">
+        <span class="aside-icon" aria-hidden="true">✦</span>
+        <h2>Правила форума</h2>
+        <ul><li>Соблюдайте законодательство РФ.</li><li>Берегите личные данные — свои и чужие.</li><li>Уважайте собеседников. Угрозы и травля запрещены.</li></ul>
+        <p>Публикации и ответы, отмеченные фильтром, проверяет модератор.</p>
+      </aside>
+    </section>
+  </main>
+  <footer><span>ОНЭ × SAFIMBAS</span><span id="mode-label"></span></footer>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title"></h2><button class="close outline" data-close aria-label="Закрыть">×</button></div>
+    <div id="dialog-body"></div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
