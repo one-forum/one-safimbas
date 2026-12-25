@@ -61,6 +61,7 @@ export async function createFirebase(config, emulator = false) {
 
   return {
     demo:false,
+    ownerLoginEnabled:config.ownerGoogleEnabled === true || emulator,
     async isModerator() {
       return !!account() && (await getDoc(ownerRef)).exists();
     },

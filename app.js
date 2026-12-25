@@ -1,5 +1,5 @@
 import { categories, pageSize } from './model.js?v=5';
-import { firebaseConfig } from './firebase-config.js';
+import { firebaseConfig } from './firebase-config.js?v=6';
 import { createDemo } from './demo.js?v=5';
 
 const $ = selector => document.querySelector(selector);
@@ -345,7 +345,7 @@ function openCompose() {
 async function updateAccount() {
   try { isModerator = await store.isModerator(); }
   catch { isModerator = false; }
-  $('#mod-nav').hidden = !isModerator && !flags.has('moderator');
+  $('#mod-nav').hidden = !isModerator && !(store.ownerLoginEnabled && flags.has('moderator'));
 }
 
 function openModeratorLogin() {
@@ -596,7 +596,7 @@ document.addEventListener('click',event => {
   if (command === 'compose') openCompose();
   if (command === 'moderation') {
     if (isModerator) openModeration();
-    else if (!store.demo && flags.has('moderator')) openModeratorLogin();
+    else if (store.ownerLoginEnabled && flags.has('moderator')) openModeratorLogin();
   }
   if (command === 'saved') showFeed('saved','',true);
 });
@@ -609,7 +609,7 @@ async function start() {
       store = createDemo(flags.has('moderator'));
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
-      const {createFirebase} = await import('./firebase-store.js?v=5');
+      const {createFirebase} = await import('./firebase-store.js?v=6');
       store = await createFirebase(emulator ? {projectId:'demo-one-safimbas',apiKey:'demo-api-key',appId:'demo-app'} : firebaseConfig,emulator);
     }
     if (store) {
