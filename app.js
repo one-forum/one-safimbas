@@ -26,10 +26,8 @@ let threadBackHash = '';
 const inFlight = new Set();
 const emptyReaction = {vote:0};
 const errors = {
-  'auth/invalid-email':'Проверьте адрес почты владельца.',
-  'auth/invalid-action-code':'Ссылка недействительна или уже использована. Запросите новую.',
-  'auth/expired-action-code':'Срок действия ссылки истёк. Запросите новую.',
-  'auth/invalid-credential':'Проверьте, что введён тот же адрес, на который пришла ссылка.',
+  'auth/popup-closed-by-user':'Окно Google было закрыто.',
+  'auth/popup-blocked':'Разрешите всплывающее окно для входа через Google.',
   'auth/too-many-requests':'Слишком много попыток. Попробуйте позже.',
   'auth/unauthorized-domain':'Этот домен пока не добавлен в Firebase Authentication.',
   'auth/unauthorized-continue-uri':'Этот домен пока не добавлен в Firebase Authentication.',
@@ -348,55 +346,23 @@ async function updateAccount() {
   catch { isModerator = false; }
 }
 
-function ownerAddress() {
-  const url = new URL(location.pathname,location.origin);
-  url.hash = 'moderator';
-  return url;
-}
-
-function openModeratorLogin(emailLink) {
+function openModeratorLogin() {
   openDialog('Вход владельца');
-  const form = node('form');
-  form.innerHTML = `
-    <label>Почта владельца<input type="email" name="email" autocomplete="email" required></label>
-    <p class="error" role="alert"></p>
-    <p class="form-note" role="status" hidden></p>
-    <div class="form-actions"><button class="primary" type="submit"></button></div>`;
-  form.querySelector('button').textContent = emailLink ? 'Подтвердить вход' : 'Отправить ссылку для входа';
-  dialogBody.append(node('p',emailLink ? 'Укажите адрес, на который пришла ссылка.'
-    : 'Вход по одноразовой ссылке из письма. Доступ к очереди есть только у владельца.','post-text'),form);
-  form.addEventListener('submit',event => {
-    event.preventDefault();
-    const errorBox = form.querySelector('[role=alert]');
-    const note = form.querySelector('[role=status]');
-    const email = form.elements.email.value.trim();
-    guarded(event.submitter,async () => {
-      note.hidden = true;
-      if (!emailLink) {
-        const returnUrl = ownerAddress();
-        returnUrl.searchParams.set('owner','1');
-        await store.sendOwnerLink(email,returnUrl.href);
-        note.textContent = 'Проверьте почту и откройте ссылку из письма. Затем снова введите свой адрес.';
-        note.hidden = false;
-        return;
-      }
-      await store.finishOwnerLogin(email,emailLink);
-      history.replaceState(null,'',ownerAddress());
+  const errorBox = node('p',undefined,'error');
+  errorBox.setAttribute('role','alert');
+  const login = button('Войти через Google',event =>
+    guarded(event.currentTarget,async () => {
+      await store.loginModerator();
       await updateAccount();
       if (!isModerator) {
-        await store.logout();
-        openModeratorLogin();
-        dialogBody.querySelector('[role=alert]').textContent = 'Этот адрес не имеет доступа к модерации.';
+        try { await store.logout(); }
+        finally { location.replace(location.pathname); }
         return;
       }
       await loadFeed();
       await openModeration();
-    },errorBox);
-  });
-  if (emailLink) form.append(button('Запросить новую ссылку',() => {
-    history.replaceState(null,'',ownerAddress());
-    openModeratorLogin();
-  },'outline'));
+    },errorBox),'primary');
+  dialogBody.append(node('p','Доступ к модерации есть только у владельца форума.','post-text'),login,errorBox);
 }
 
 function postHash(post) {
@@ -592,11 +558,9 @@ async function openModeration() {
 
 async function readHash() {
   if (!store) return;
-  const emailLink = store.isOwnerEmailLink?.(location.href) ? location.href : null;
   const ownerPage = location.hash === '#moderator' || new URLSearchParams(location.search).has('moderator');
-  if (emailLink || ownerPage) {
-    if (emailLink) openModeratorLogin(emailLink);
-    else if (isModerator) await openModeration();
+  if (ownerPage) {
+    if (isModerator) await openModeration();
     else if (!store.demo) openModeratorLogin();
     return;
   }
@@ -619,7 +583,7 @@ dialog.addEventListener('close',() => {
   activeThread = null;
   threadDialog = false;
   if (isPostHash(location.hash)) history.replaceState(null,'',threadBackHash || location.pathname + location.search);
-  if (location.hash === '#moderator' || store?.isOwnerEmailLink?.(location.href) ||
+  if (location.hash === '#moderator' ||
       new URLSearchParams(location.search).has('moderator')) {
     history.replaceState(null,'',location.pathname + (store?.demo ? '?demo=1' : ''));
   }
@@ -651,7 +615,7 @@ async function start() {
       store = createDemo(flags.has('moderator') || location.hash === '#moderator');
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
-      const {createFirebase} = await import('./firebase-store.js?v=8');
+      const {createFirebase} = await import('./firebase-store.js?v=9');
       store = await createFirebase(emulator ? {projectId:'demo-one-safimbas',apiKey:'demo-api-key',appId:'demo-app'} : firebaseConfig,emulator);
     }
     if (store) {

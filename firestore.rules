@@ -5,13 +5,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function verifiedEmail() {
-      return signedIn() && request.auth.token.firebase.sign_in_provider == 'password' &&
+    function verifiedGoogle() {
+      return signedIn() && request.auth.token.firebase.sign_in_provider == 'google.com' &&
         request.auth.token.email_verified == true;
     }
 
     function moderator() {
-      return verifiedEmail() && request.auth.token.email.lower() ==
+      return verifiedGoogle() && request.auth.token.email.lower() ==
         get(/databases/$(database)/documents/forumAccess/owner).data.email;
     }
 
@@ -179,7 +179,7 @@ service cloud.firestore {
     }
 
     match /forumAccess/owner {
-      allow get: if verifiedEmail() && request.auth.token.email.lower() == resource.data.email;
+      allow get: if verifiedGoogle() && request.auth.token.email.lower() == resource.data.email;
     }
 
     match /posts/{postId} {

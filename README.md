@@ -14,7 +14,7 @@
 
 Изменения правил и индексов можно публиковать командой `npx firebase-tools deploy --only firestore --project one-safimbas` после `npx firebase-tools login`. Статус индексов виден в Firestore → Indexes.
 
-Владелец открывает `#moderator` и получает одноразовую ссылку на почту. Для этого в Firebase Authentication должны быть включены Email/Password и Email link (passwordless sign-in), а хост сайта должен быть добавлен в Authorized domains. На сайте вход по паролю отсутствует. Правила дают доступ к очереди только с подтверждённым email из закрытого документа `forumAccess/owner`. Почта в клиентском коде не хранится.
+Владелец открывает `#moderator` и входит через Google. Для этого в Firebase Authentication должен быть включён провайдер Google, а хост сайта добавлен в Authorized domains. Правила дают доступ к очереди только при входе через Google и совпадении подтверждённой почты с закрытым документом `forumAccess/owner`. Чужой аккаунт выходит из Firebase и возвращается на главную.
 
 ## Опубликовать на GitHub Pages
 
