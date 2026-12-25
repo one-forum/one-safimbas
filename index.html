@@ -4,14 +4,46 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#18121c">
-  <meta name="description" content="Анонимные признания и разговоры под псевдонимом на форуме ОНЭ × SAFIMBAS.">
-  <title>ОНЭ × SAFIMBAS — Анонимные признания</title>
+  <link rel="canonical" href="https://safimbas.ru/">
+  <link rel="icon" type="image/png" href="./favicon.png">
+  <meta name="description" content="SAFIMBAS × ONE — форум анонимных признаний. Читайте истории об отношениях, дружбе и переживаниях, делитесь своими и отвечайте под псевдонимом без регистрации.">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="ru_RU">
+  <meta property="og:site_name" content="SAFIMBAS × ONE">
+  <meta property="og:url" content="https://safimbas.ru/">
+  <meta property="og:title" content="SAFIMBAS × ONE — форум анонимных признаний">
+  <meta property="og:description" content="Истории об отношениях, дружбе и переживаниях. Читайте, делитесь своими и отвечайте под псевдонимом без регистрации.">
+  <meta property="og:image" content="https://one-forum.github.io/one-safimbas/share.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="SAFIMBAS × ONE — анонимные признания">
+  <meta name="twitter:card" content="summary_large_image">
+  <title>SAFIMBAS × ONE — форум анонимных признаний без регистрации</title>
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "WebSite",
+      "name": "SAFIMBAS × ONE",
+      "alternateName": "Safimbas One",
+      "url": "https://safimbas.ru/",
+      "inLanguage": "ru"
+    }
+  </script>
+  <script>
+    const pageParams = new URLSearchParams(location.search);
+    if (['demo', 'moderator', 'emulator'].some(param => pageParams.has(param))) {
+      const robots = document.createElement('meta');
+      robots.name = 'robots';
+      robots.content = 'noindex, follow';
+      document.head.append(robots);
+    }
+  </script>
   <link rel="stylesheet" href="./style.css?v=5">
 </head>
 <body>
   <header class="top">
     <div class="top-inner">
-      <a class="brand" href="#" aria-label="ОНЭ × SAFIMBAS — главная"><span class="brand-mark" aria-hidden="true">✦</span> ОНЭ <span class="cross">×</span> SAFIMBAS</a>
+      <a class="brand" href="#" aria-label="SAFIMBAS × ONE — главная"><span class="brand-mark" aria-hidden="true">✦</span> SAFIMBAS <span class="cross">×</span> ONE</a>
       <nav aria-label="Навигация">
         <button data-nav="latest" class="nav-feed">Лента</button>
         <button data-nav="saved">Закладки</button>
@@ -23,7 +55,7 @@
     <section class="hero" aria-labelledby="main-title">
       <div class="hero-copy">
         <h1 id="main-title">Анонимные<br><em>признания.</em></h1>
-        <p>Расскажи о том, что давно держишь в себе.<br class="desktop"> Или послушай тех, кто уже решился.</p>
+        <p>Расскажи о том, что давно держишь в себе.<br class="desktop"> Читай истории и обсуждай их под псевдонимом без регистрации.</p>
         <div class="hero-actions">
           <button class="primary" data-nav="compose"><span aria-hidden="true">＋</span> Написать признание</button>
           <button class="outline" data-nav="latest">К новейшим <span aria-hidden="true">↓</span></button>
@@ -50,7 +82,7 @@
       </aside>
     </section>
   </main>
-  <footer><span>ОНЭ × SAFIMBAS</span><span id="mode-label"></span></footer>
+  <footer><span>SAFIMBAS × ONE</span><span id="mode-label"></span></footer>
   <dialog id="dialog" aria-labelledby="dialog-title">
     <div class="dialog-head"><h2 id="dialog-title"></h2><button class="close outline" data-close aria-label="Закрыть">×</button></div>
     <div id="dialog-body"></div>
