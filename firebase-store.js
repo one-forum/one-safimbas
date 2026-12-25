@@ -1,6 +1,7 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js';
 import {
-  getAuth, GoogleAuthProvider, signInAnonymously, signInWithPopup, signOut, connectAuthEmulator
+  getAuth, signInAnonymously, sendSignInLinkToEmail, signInWithEmailLink, isSignInWithEmailLink,
+  signOut, connectAuthEmulator
 } from 'https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js';
 import {
   getFirestore, collection, collectionGroup, doc, getDoc, getDocs, setDoc, runTransaction,
@@ -61,15 +62,12 @@ export async function createFirebase(config, emulator = false) {
 
   return {
     demo:false,
-    ownerLoginEnabled:config.ownerGoogleEnabled === true || emulator,
+    isOwnerEmailLink:href => isSignInWithEmailLink(auth,href),
     async isModerator() {
       return !!account() && (await getDoc(ownerRef)).exists();
     },
-    loginModerator() {
-      const provider = new GoogleAuthProvider();
-      provider.setCustomParameters({prompt:'select_account'});
-      return signInWithPopup(auth,provider);
-    },
+    sendOwnerLink:(email,url) => sendSignInLinkToEmail(auth,email,{url,handleCodeInApp:true}),
+    finishOwnerLogin:(email,href) => signInWithEmailLink(auth,email,href),
     logout:() => signOut(auth),
     async feed(category,cursor) {
       const filters = [where('status','==','public')];

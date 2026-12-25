@@ -1,5 +1,5 @@
 import { categories, pageSize } from './model.js?v=5';
-import { firebaseConfig } from './firebase-config.js?v=6';
+import { firebaseConfig } from './firebase-config.js?v=8';
 import { createDemo } from './demo.js?v=5';
 
 const $ = selector => document.querySelector(selector);
@@ -26,13 +26,14 @@ let threadBackHash = '';
 const inFlight = new Set();
 const emptyReaction = {vote:0};
 const errors = {
-  'auth/popup-closed-by-user':'Окно Google было закрыто.',
-  'auth/popup-blocked':'Разрешите всплывающее окно для входа через Google.',
-  'auth/unauthorized-domain':'Этот домен пока не добавлен в Firebase Authentication.',
-  'auth/operation-not-allowed':'Этот способ входа пока не включён в Firebase.',
-  'auth/invalid-credential':'Проверьте почту и пароль.',
-  'auth/invalid-email':'Введите корректный адрес почты.',
+  'auth/invalid-email':'Проверьте адрес почты владельца.',
+  'auth/invalid-action-code':'Ссылка недействительна или уже использована. Запросите новую.',
+  'auth/expired-action-code':'Срок действия ссылки истёк. Запросите новую.',
+  'auth/invalid-credential':'Проверьте, что введён тот же адрес, на который пришла ссылка.',
   'auth/too-many-requests':'Слишком много попыток. Попробуйте позже.',
+  'auth/unauthorized-domain':'Этот домен пока не добавлен в Firebase Authentication.',
+  'auth/unauthorized-continue-uri':'Этот домен пока не добавлен в Firebase Authentication.',
+  'auth/operation-not-allowed':'Этот способ входа пока не включён в Firebase.',
   'permission-denied':'Действие недоступно. Проверьте права и настройки форума.',
   'unavailable':'Сервис временно недоступен. Попробуйте ещё раз.',
   'auth/network-request-failed':'Не удалось подключиться. Проверьте интернет.'
@@ -345,24 +346,57 @@ function openCompose() {
 async function updateAccount() {
   try { isModerator = await store.isModerator(); }
   catch { isModerator = false; }
-  $('#mod-nav').hidden = !isModerator && !(store.ownerLoginEnabled && flags.has('moderator'));
 }
 
-function openModeratorLogin() {
+function ownerAddress() {
+  const url = new URL(location.pathname,location.origin);
+  url.hash = 'moderator';
+  return url;
+}
+
+function openModeratorLogin(emailLink) {
   openDialog('Вход владельца');
-  const errorBox = node('p',undefined,'error');
-  errorBox.setAttribute('role','alert');
-  dialogBody.append(node('p','Очередь и удаление записей доступны владельцу форума.','post-text'),
-    button('Войти через Google',event => guarded(event.currentTarget,async () => {
-      await store.loginModerator();
+  const form = node('form');
+  form.innerHTML = `
+    <label>Почта владельца<input type="email" name="email" autocomplete="email" required></label>
+    <p class="error" role="alert"></p>
+    <p class="form-note" role="status" hidden></p>
+    <div class="form-actions"><button class="primary" type="submit"></button></div>`;
+  form.querySelector('button').textContent = emailLink ? 'Подтвердить вход' : 'Отправить ссылку для входа';
+  dialogBody.append(node('p',emailLink ? 'Укажите адрес, на который пришла ссылка.'
+    : 'Вход по одноразовой ссылке из письма. Доступ к очереди есть только у владельца.','post-text'),form);
+  form.addEventListener('submit',event => {
+    event.preventDefault();
+    const errorBox = form.querySelector('[role=alert]');
+    const note = form.querySelector('[role=status]');
+    const email = form.elements.email.value.trim();
+    guarded(event.submitter,async () => {
+      note.hidden = true;
+      if (!emailLink) {
+        const returnUrl = ownerAddress();
+        returnUrl.searchParams.set('owner','1');
+        await store.sendOwnerLink(email,returnUrl.href);
+        note.textContent = 'Проверьте почту и откройте ссылку из письма. Затем снова введите свой адрес.';
+        note.hidden = false;
+        return;
+      }
+      await store.finishOwnerLogin(email,emailLink);
+      history.replaceState(null,'',ownerAddress());
       await updateAccount();
       if (!isModerator) {
         await store.logout();
-        throw new Error('Этот Google-аккаунт не имеет доступа к модерации.');
+        openModeratorLogin();
+        dialogBody.querySelector('[role=alert]').textContent = 'Этот адрес не имеет доступа к модерации.';
+        return;
       }
       await loadFeed();
       await openModeration();
-    },errorBox),'primary'),errorBox);
+    },errorBox);
+  });
+  if (emailLink) form.append(button('Запросить новую ссылку',() => {
+    history.replaceState(null,'',ownerAddress());
+    openModeratorLogin();
+  },'outline'));
 }
 
 function postHash(post) {
@@ -558,6 +592,14 @@ async function openModeration() {
 
 async function readHash() {
   if (!store) return;
+  const emailLink = store.isOwnerEmailLink?.(location.href) ? location.href : null;
+  const ownerPage = location.hash === '#moderator' || new URLSearchParams(location.search).has('moderator');
+  if (emailLink || ownerPage) {
+    if (emailLink) openModeratorLogin(emailLink);
+    else if (isModerator) await openModeration();
+    else if (!store.demo) openModeratorLogin();
+    return;
+  }
   if (!isPostHash(location.hash)) {
     if (threadDialog) dialog.close();
     return;
@@ -577,6 +619,10 @@ dialog.addEventListener('close',() => {
   activeThread = null;
   threadDialog = false;
   if (isPostHash(location.hash)) history.replaceState(null,'',threadBackHash || location.pathname + location.search);
+  if (location.hash === '#moderator' || store?.isOwnerEmailLink?.(location.href) ||
+      new URLSearchParams(location.search).has('moderator')) {
+    history.replaceState(null,'',location.pathname + (store?.demo ? '?demo=1' : ''));
+  }
   threadBackHash = '';
 });
 dialog.querySelector('[data-close]').addEventListener('click',() => dialog.close());
@@ -594,10 +640,6 @@ document.addEventListener('click',event => {
   if (command === 'latest') { showFeed('latest','',true); return; }
   if (!store) { toast('Форум ещё не подключён к Firebase.'); return; }
   if (command === 'compose') openCompose();
-  if (command === 'moderation') {
-    if (isModerator) openModeration();
-    else if (store.ownerLoginEnabled && flags.has('moderator')) openModeratorLogin();
-  }
   if (command === 'saved') showFeed('saved','',true);
 });
 
@@ -606,10 +648,10 @@ async function start() {
   try {
     const emulator = local && flags.has('emulator');
     if (flags.has('demo') || (!firebaseConfig && !emulator)) {
-      store = createDemo(flags.has('moderator'));
+      store = createDemo(flags.has('moderator') || location.hash === '#moderator');
       $('#mode-label').textContent = 'Демо · данные в этом браузере';
     } else if (firebaseConfig || emulator) {
-      const {createFirebase} = await import('./firebase-store.js?v=6');
+      const {createFirebase} = await import('./firebase-store.js?v=8');
       store = await createFirebase(emulator ? {projectId:'demo-one-safimbas',apiKey:'demo-api-key',appId:'demo-app'} : firebaseConfig,emulator);
     }
     if (store) {
